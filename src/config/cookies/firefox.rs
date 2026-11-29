@@ -8,6 +8,12 @@ fn newest_firefox_cookie_db() -> Option<PathBuf> {
             .join("Mozilla")
             .join("Firefox")
             .join("Profiles")
+    } else if cfg!(target_os = "macos") {
+        dirs::home_dir()?
+            .join("Library")
+            .join("Application Support")
+            .join("Firefox")
+            .join("Profiles")
     } else {
         dirs::home_dir()?.join(".mozilla").join("firefox")
     };

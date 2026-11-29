@@ -75,7 +75,23 @@ pub fn profile_roots(ch: &BrowserChannel) -> Vec<Root> {
         out.extend(roots_for(ch, &config_home(), home().as_deref()));
         out
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        let mut out = Vec::new();
+        if let Some(home) = home() {
+            let base = home.join("Library").join("Application Support");
+            let rels: &[&str] = if ch.id == "firefox" {
+                &["Firefox/Profiles"]
+            } else {
+                ch.rel_dirs
+            };
+            for rel in rels {
+                out.push((base.join(rel), "native"));
+            }
+        }
+        out
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
     {
         roots_for(ch, &config_home(), home().as_deref())
     }
