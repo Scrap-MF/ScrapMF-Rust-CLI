@@ -67,11 +67,27 @@ pub fn resolve_site<'a>(
 }
 
 use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, Ordering};
 
-fn config_cache() -> &'static Mutex<Option<Arc<Config>>> {
-    static CACHE: OnceLock<Mutex<Option<Arc<Config>>>> = OnceLock::new();
+/// Cached config entry, keyed by the config file path AND its mtime so that an
+/// external edit (or a test using a different XDG dir) invalidates it
+/// automatically instead of serving stale data.
+#[derive(Clone)]
+struct CachedConfig {
+    path: Option<std::path::PathBuf>,
+    mtime: Option<std::time::SystemTime>,
+    config: Arc<Config>,
+}
+
+fn config_cache() -> &'static Mutex<Option<CachedConfig>> {
+    static CACHE: OnceLock<Mutex<Option<CachedConfig>>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(None))
 }
+
+/// Whether the in-memory cache is active. In production it is always on; in
+/// tests it defaults to off (so tests keep their isolated XDG dirs) but can be
+/// enabled via [`set_cache_enabled_for_test`] to exercise invalidation.
+static CACHE_ENABLED: AtomicBool = AtomicBool::new(!cfg!(test));
 
 /// Clear the in-memory config cache (called after save/update and in tests).
 pub fn clear_cache() {
@@ -80,21 +96,48 @@ pub fn clear_cache() {
     }
 }
 
+/// Force a reload: drop the cache and read from disk.
+pub fn reload() -> anyhow::Result<Config> {
+    clear_cache();
+    load()
+}
+
+/// Enable/disable the cache from tests (no-op in release builds).
+#[cfg(test)]
+pub fn set_cache_enabled_for_test(enabled: bool) {
+    CACHE_ENABLED.store(enabled, Ordering::Relaxed);
+    clear_cache();
+}
+
 /// Load config from XDG `~/.config/scrapmf/config.toml` and presets from `presets/**/*.toml`.
+///
+/// The cache is keyed by the config file path and its mtime: an external edit
+/// (or a different XDG dir) invalidates it automatically.
 pub fn load() -> anyhow::Result<Config> {
-    // Fast path: use cached config if available (skip FS scans). Bypass in
-    // tests so each test can use its own isolated temp XDG dir.
-    if !cfg!(test)
+    let cache_on = CACHE_ENABLED.load(Ordering::Relaxed);
+    let path = config_path();
+    let current_mtime = path
+        .as_ref()
+        .and_then(|p| std::fs::metadata(p).ok())
+        .and_then(|m| m.modified().ok());
+
+    if cache_on
         && let Ok(guard) = config_cache().lock()
-        && let Some(cached) = guard.clone()
+        && let Some(cached) = guard.as_ref()
+        && cached.path == path
+        && cached.mtime == current_mtime
     {
-        return Ok((*cached).clone());
+        return Ok((*cached.config).clone());
     }
     let cfg = load_inner()?;
-    if !cfg!(test)
+    if cache_on
         && let Ok(mut guard) = config_cache().lock()
     {
-        *guard = Some(Arc::new(cfg.clone()));
+        *guard = Some(CachedConfig {
+            path,
+            mtime: current_mtime,
+            config: Arc::new(cfg.clone()),
+        });
     }
     Ok(cfg)
 }
@@ -465,5 +508,78 @@ mod legacy_migration_tests {
         let base = TempDir::new().expect("tempdir");
         migrate_one(&base.path().join("ghost"), &base.path().join("target"));
         assert!(!base.path().join("target").exists());
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod cache_tests {
+    use super::*;
+
+    /// RAII guard that restores the config file on drop.
+    struct Restore {
+        path: std::path::PathBuf,
+        original: Option<String>,
+    }
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            if let Some(s) = &self.original {
+                let _ = std::fs::write(&self.path, s);
+            }
+            clear_cache();
+            set_cache_enabled_for_test(false);
+        }
+    }
+
+    #[test]
+    fn cache_returns_stale_until_mtime_changes() {
+        set_cache_enabled_for_test(true);
+        clear_cache();
+
+        let path = match config_path() {
+            Some(p) => p,
+            None => return,
+        };
+        // Ensure the file exists.
+        if !path.exists() {
+            let _ = ensure_default_config();
+        }
+        let original = std::fs::read_to_string(&path).ok();
+        let _guard = Restore {
+            path: path.clone(),
+            original: original.clone(),
+        };
+
+        // First load populates the cache.
+        let first = load().expect("load");
+        // Second load with unchanged file must hit the cache (same value).
+        let second = load().expect("load");
+        assert_eq!(first.general.output_dir, second.general.output_dir);
+
+        // Externally modify the file: change output_dir. mtime should change.
+        let mut cfg = first.clone();
+        cfg.general.output_dir = std::path::PathBuf::from("/tmp/scrapmf-cache-test");
+        let body = toml::to_string_pretty(&cfg).expect("serialize");
+        // Sleep to ensure mtime granularity differs on coarse FS.
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        std::fs::write(&path, body).expect("write");
+        // Do NOT clear_cache: rely on mtime invalidation.
+        let after = load().expect("load after edit");
+        assert_eq!(
+            after.general.output_dir,
+            std::path::PathBuf::from("/tmp/scrapmf-cache-test")
+        );
+    }
+
+    #[test]
+    fn reload_drops_cache() {
+        set_cache_enabled_for_test(true);
+        clear_cache();
+        let _ = load();
+        // reload should not panic and should return Ok.
+        let r = reload();
+        assert!(r.is_ok());
+        clear_cache();
+        set_cache_enabled_for_test(false);
     }
 }
