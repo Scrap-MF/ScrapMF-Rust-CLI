@@ -1,6 +1,5 @@
 use super::{ScrapeHooks, ScrapeRequest};
 use super::overrides::{apply_sub_url_overrides, resolve_cookie_browser};
-use crate::providers::Provider;
 use super::classify::{is_challenge_exhausted_line, is_cookie_noise};
 
 pub(crate) fn is_edge_block(msg: &str) -> bool {
@@ -62,7 +61,7 @@ pub(crate) fn run_one_sub_scrape_impl(
         let mut sub_req = req.clone();
         sub_req.url = url.to_string();
         apply_sub_url_overrides(&mut sub_req, url);
-        let a = p.build_args(&sub_req)?;
+        let a = crate::providers::Provider::build_args(&p, &sub_req)?;
         (bin, a)
     } else if is_tiktok && crate::plugins::tiktok_enabled() {
         let p = crate::providers::tikstractormf::Tikstractormf;
@@ -75,7 +74,7 @@ pub(crate) fn run_one_sub_scrape_impl(
         // The tiktok plugin only accepts a bare browser name (e.g.
         // `brave-origin`), not gallery-dl's `brave:/path` profile spec, so
         // leave cookies_from_browser untouched here.
-        let a = p.build_args(&sub_req)?;
+        let a = crate::providers::Provider::build_args(&p, &sub_req)?;
         (bin, a)
     } else {
         let p = crate::providers::gallery_dl::GalleryDl;
@@ -90,7 +89,7 @@ pub(crate) fn run_one_sub_scrape_impl(
         sub_req.url = url.to_string();
         apply_sub_url_overrides(&mut sub_req, url);
         resolve_cookie_browser(&mut sub_req);
-        let a = p.build_args(&sub_req)?;
+        let a = crate::providers::Provider::build_args(&p, &sub_req)?;
         (bin, a)
     };
     // Count posts lost to anti-bot JS challenges (rehydration exhausted).
@@ -125,7 +124,7 @@ pub(crate) fn run_one_sub_scrape_impl(
                     sub_req.url = url.to_string();
                     apply_sub_url_overrides(&mut sub_req, url);
                     resolve_cookie_browser(&mut sub_req);
-                    let mut args2 = p.build_args(&sub_req)?;
+                    let mut args2 = crate::providers::Provider::build_args(&p, &sub_req)?;
                     args2.push(std::ffi::OsString::from("--get-urls"));
                     crate::process::Executor::run_inherited_checked(&fb.to_string_lossy(), &args2)?;
                     return Ok(0);
@@ -260,6 +259,7 @@ pub(crate) fn run_one_sub_scrape_impl(
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+    use crate::providers::Provider;
     use super::super::{
         FailureKind, ScrapeRequest, apply_sub_url_overrides, classify_failure,
         is_instagram_posts_pass, sub_url_label, validate_cookies_browser, validate_cookies_file,
@@ -488,8 +488,7 @@ profile, or this profile has no videos posted";
 
     #[test]
     fn dedup_filter_lands_in_built_args() {
-        use crate::providers::Provider;
-        use crate::providers::gallery_dl::GalleryDl;
+                use crate::providers::gallery_dl::GalleryDl;
 
         let mut req = base_req();
         req.url = "https://www.instagram.com/user/".to_string();
