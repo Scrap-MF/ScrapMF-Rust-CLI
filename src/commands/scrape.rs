@@ -369,7 +369,11 @@ fn run_scrape(
             on_step: None,
             on_file: Box::new(move |path: &str| {
                 rl_out.borrow_mut().line(path);
-                state2.lock().unwrap_or_else(|p| p.into_inner()).add_file(0);
+                let mut st = state2.lock().unwrap_or_else(|p| p.into_inner());
+                st.add_file(0);
+                let size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+                st.add_bytes(0, size);
+                drop(st);
                 // Collect reported paths for the post-run integrity check
                 downloaded2
                     .lock()
