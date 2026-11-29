@@ -145,14 +145,12 @@ pub fn cloudflare_fallback(ran: &Path) -> Option<PathBuf> {
 
 /// Human-readable guidance when no fallback binary is available.
 pub fn cloudflare_no_fallback_message() -> String {
-    "[scrapmf] bundled gallery-dl blocked by Cloudflare (403); no system or \
-     Python backend available to fall back to.\n  \
-     options:\n  \
-     1. Run `scrapmf setup` to install the Python backend (modern OpenSSL, \
-     passes Cloudflare).\n  \
-     2. Install gallery-dl system-wide: `pipx install gallery-dl` or \
-     `pip install gallery-dl`.\n  \
-     3. Set SCRAPMF_GALLERY_DL=/path/to/gallery-dl to use a custom binary."
+    use crate::error_report::ErrorReport;
+    ErrorReport::new("[scrapmf] bundled gallery-dl blocked by Cloudflare (403)")
+        .cause("no system or Python backend available to fall back to")
+        .step("Run `scrapmf setup` to install the Python backend (modern OpenSSL, passes Cloudflare)")
+        .step("Install gallery-dl system-wide: `pipx install gallery-dl` or `pip install gallery-dl`")
+        .step("Set SCRAPMF_GALLERY_DL=/path/to/gallery-dl to use a custom binary")
         .to_string()
 }
 

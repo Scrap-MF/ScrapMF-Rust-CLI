@@ -4,6 +4,7 @@ pub mod cli;
 pub mod commands;
 pub mod config;
 pub mod error;
+pub mod error_report;
 pub mod i18n;
 pub mod output;
 pub mod plugins;

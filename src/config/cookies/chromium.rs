@@ -132,6 +132,7 @@ pub fn keyring_outside_namespace_for_doctor() -> bool {
 /// case is named explicitly instead of being lumped in with "no D-Bus".
 #[allow(dead_code)]
 pub(crate) fn keyring_unreachable_error(display: &str) -> String {
+    use crate::error_report::ErrorReport;
     let cause = if keyring_outside_namespace() {
         format!(
             "the D-Bus socket /run/user/<uid>/bus is not visible from here — this looks \
@@ -144,15 +145,18 @@ pub(crate) fn keyring_unreachable_error(display: &str) -> String {
              be decrypted"
         )
     };
-    format!(
-        "{cause}\n  \
-         help: skip the keyring entirely — in {display} install \"Get cookies.txt LOCALLY\", \
-         log in, Export, then Configuration → Cookie profiles → Import → From file\n  \
-         help: outside a chroot, run scrapmf from your desktop session, or set \
-         DBUS_SESSION_BUS_ADDRESS=\"unix:path=/run/user/$UID/bus\" (uid from 'id -u')\n  \
-         note: this is an environment problem, not a scrapmf bug; libsecret and KWallet \
-         are both D-Bus clients"
-    )
+    ErrorReport::new(cause)
+        .context("display", display)
+        .step(format!(
+            "skip the keyring entirely — in {display} install \"Get cookies.txt LOCALLY\", \
+             log in, Export, then Configuration -> Cookie profiles -> Import -> From file"
+        ))
+        .step(
+            "outside a chroot, run scrapmf from your desktop session, or set \
+             DBUS_SESSION_BUS_ADDRESS=\"unix:path=/run/user/$UID/bus\" (uid from 'id -u')",
+        )
+        .note("this is an environment problem, not a scrapmf bug; libsecret and KWallet are both D-Bus clients")
+        .to_string()
 }
 
 /// KWallet client binaries, newest generation first. `kwallet-query` is the

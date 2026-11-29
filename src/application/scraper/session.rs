@@ -105,35 +105,42 @@ pub(crate) fn session_hint(req: &ScrapeRequest, sub_url: &str, ran_before: bool)
     } else {
         format!("sent {origin}")
     };
-    let mut lines = vec![match crate::application::backend::installed_version() {
-        Some(v) => format!("{head}, gallery-dl {v}"),
-        None => head,
-    }];
+    use crate::error_report::ErrorReport;
+
+    let mut report = ErrorReport::new(format!("\"{kind}\" reported not-found"))
+        .context("session", &head);
+    if let Some(v) = crate::application::backend::installed_version() {
+        report = report.context("gallery-dl", v);
+    }
+    if is_instagram_request(req) {
+        if let Some(a) = &account {
+            report = report.context("instagram_account", a);
+        }
+    }
 
     if ran_before {
-        lines.push(format!(
+        report = report.cause(format!(
             "an earlier URL in this run succeeded on this same session, so the site is \
              accepting it — this is the {kind} extractor failing, not the session"
         ));
     }
 
-    lines.push(format!(
-        "\"{kind}\" reported not-found, which means one of: account missing / private \
-         and not followed by this session / session refused / gallery-dl's own user \
-         lookup failed. Same sentence for all four, so it points at none of them"
-    ));
+    report = report.cause(
+        "account missing / private and not followed by this session / session refused / \
+         gallery-dl's own user lookup failed (same sentence for all four)"
+            .to_string(),
+    );
 
     if !ran_before {
-        lines.push(
+        report = report.step(
             "next: retry this URL on its own, then with another session \
-             (Configuration → Cookie profiles, or --cookies <file>)"
-                .to_string(),
+             (Configuration → Cookie profiles, or --cookies <file>)",
         );
     }
 
     if let Some(drift) = crate::application::backend::pin_drift_notice() {
-        lines.insert(0, drift);
+        report = report.note(drift);
     }
 
-    Some(lines.join("\n  "))
+    Some(report.to_string())
 }
