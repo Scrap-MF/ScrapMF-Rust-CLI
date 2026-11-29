@@ -191,11 +191,6 @@ pub fn validate_cookies_browser(browser: &str) -> anyhow::Result<()> {
 }
 
 /// True when a gallery-dl stderr line reports a post whose rehydration data
-/// could NOT be retrieved after exhausting all attempts — e.g.
-/// `@user: Failed to retrieve rehydration data (10/10)`.
-/// That post is lost for this run; the usual cause is an expired/flagged
-/// browser session being JavaScript-challenged on every request.
-
 /// System directory trees that must never be used as scrape output.
 /// Matched as component-prefixes, so `/etc` also rejects `/etc/anything`.
 /// `/opt` is deliberately NOT protected (legitimate content location).
@@ -206,7 +201,6 @@ const PROTECTED_ROOTS: &[&str] = &[
 
 /// Validate output path: reject empty, protected system trees (including any
 /// path inside them), and ParentDir `..`.
-
 const ALLOW_LIST: &[&str] = &[
     "--proxy",
     "--user-agent",

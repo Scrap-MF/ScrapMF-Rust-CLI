@@ -1,3 +1,4 @@
+#![allow(clippy::expect_used, clippy::unwrap_used, clippy::expect_fun_call)]
 //! Shared helpers for integration tests.
 
 use std::fs;
@@ -18,6 +19,7 @@ pub fn temp_xdg() -> tempfile::TempDir {
 /// `body` is the shell body (stdout/stderr/exit). The script is named
 /// `gallery-dl` (or `gallery-dl.bin` on the managed path) — we just put it
 /// on PATH via SCRAPMF_GALLERY_DL.
+#[allow(dead_code)]
 pub fn fake_gallery_dl(dir: &Path, body: &str) -> PathBuf {
     let path = dir.join("fake-gallery-dl");
     let script = format!("#!/bin/sh\n{body}\n");
@@ -33,6 +35,7 @@ pub fn fake_gallery_dl(dir: &Path, body: &str) -> PathBuf {
 }
 
 /// Build a Command for scrapmf with isolated XDG and optional backend override.
+#[allow(dead_code)]
 pub fn scrapmf_cmd(xdg: &Path, backend: Option<&Path>) -> Command {
     let mut cmd = Command::new(scrapmf_bin());
     cmd.env("XDG_CONFIG_HOME", xdg);

@@ -58,7 +58,6 @@ fn session_identity(req: &ScrapeRequest) -> (String, Option<String>) {
 /// rule here is: state the session, the account, the sub-extractor and the
 /// backend version, list the causes without ranking them, and let the reader
 /// decide.
-
 /// Report what is *known* about an unclassifiable "not found", and nothing more.
 ///
 /// gallery-dl prints one sentence for at least four unrelated situations and

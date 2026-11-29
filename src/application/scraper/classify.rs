@@ -21,10 +21,6 @@ pub fn is_challenge_exhausted_line(line: &str) -> bool {
 /// True for gallery-dl cookie-extraction noise that adds no value to the
 /// user: secretstorage missing, individual AES-CBC decrypt failures, and
 /// the extraction summary. These are expected and harmless.
-
-/// True for gallery-dl cookie-extraction noise that adds no value to the
-/// user: secretstorage missing, individual AES-CBC decrypt failures, and
-/// the extraction summary. These are expected and harmless.
 pub fn is_cookie_noise(line: &str) -> bool {
     let l = line.to_lowercase();
     l.contains("secretstorage")
@@ -32,9 +28,6 @@ pub fn is_cookie_noise(line: &str) -> bool {
         || (l.contains("extracted") && l.contains("cookies from"))
         || (l.contains("could not be decrypted"))
 }
-
-/// Optional UI hooks so the presentation layer (indicatif/log panel) can
-/// observe progress without application knowing about any UI crate.
 
 /// Why a sub-extractor run did not produce downloads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,8 +45,6 @@ pub enum FailureKind {
 }
 
 /// True when gallery-dl reported that the requested resource does not exist.
-
-/// True when gallery-dl reported that the requested resource does not exist.
 pub(crate) fn is_not_found(msg: &str) -> bool {
     msg.contains("NotFoundError") || msg.contains("could not be found")
 }
@@ -61,10 +52,6 @@ pub(crate) fn is_not_found(msg: &str) -> bool {
 /// What session this run puts on the wire, and which Instagram account it
 /// belongs to.
 ///
-/// `(origin, account)`. `origin` is empty for an anonymous run. `account` is
-/// `None` when the session carries no `ds_user_id` — genuinely unknown, which
-/// is different from "no session" and must not be rendered as the same thing.
-
 /// True when a gallery-dl message shows the site throttled the request.
 ///
 /// This exists because gallery-dl misreports a 429 as a privacy problem. Its
@@ -92,18 +79,12 @@ pub fn is_rate_limited(msg: &str) -> bool {
 }
 
 /// True when gallery-dl logged the Instagram "posts are private" warning.
-
-/// True when gallery-dl logged the Instagram "posts are private" warning.
 pub fn is_private_warning(msg: &str) -> bool {
     msg.contains("posts are private")
 }
 
 /// Retry budget per sub-extractor after a 429.
 ///
-/// Two retries at 60s and 120s. Beyond that a run would spend minutes asleep
-/// and the throttle is more likely to be an account-level block that waiting
-/// out does not clear, so it is better to stop and say so.
-
 /// Backoff before retrying a throttled sub-extractor, in seconds.
 ///
 /// Instagram's limit is per-account and recovers on the order of minutes, so
@@ -154,10 +135,6 @@ pub fn classify_failure(msg: &str) -> FailureKind {
 ///
 /// gallery-dl maps this URL to the dispatching user extractor, whose primary
 /// sub-extractor (`instagram.posts`) reads the feed endpoint. Instagram mixes
-/// reels into that feed, so without a filter every reel downloads twice:
-/// once into `posts/` here and again into `reels/` in the dedicated pass
-/// (different directories defeat gallery-dl's existing-file skip).
-
 /// Retry budget per sub-extractor after a 429.
 ///
 /// Two retries at 60s and 120s. Beyond that a run would spend minutes asleep

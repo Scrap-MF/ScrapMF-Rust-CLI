@@ -1,3 +1,4 @@
+#![allow(clippy::expect_used, clippy::unwrap_used, clippy::expect_fun_call)]
 mod common;
 
 use common::{fake_gallery_dl, scrapmf_bin, temp_xdg};

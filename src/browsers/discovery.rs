@@ -19,16 +19,11 @@ pub fn config_home() -> PathBuf {
 
 /// Absolute $HOME, or None. Used for the sandboxed (Flatpak/snap) config homes
 /// that are *not* under the XDG config dir.
-
-/// Absolute $HOME, or None. Used for the sandboxed (Flatpak/snap) config homes
-/// that are *not* under the XDG config dir.
 pub fn home() -> Option<PathBuf> {
     dirs::home_dir()
 }
 
 /// A candidate profile root and which packaging supplied it.
-
-
 pub fn roots_for(ch: &BrowserChannel, chome: &Path, home: Option<&Path>) -> Vec<Root> {
     let mut out = Vec::new();
     for rel in ch.rel_dirs {
@@ -56,8 +51,6 @@ pub fn roots_for(ch: &BrowserChannel, chome: &Path, home: Option<&Path>) -> Vec<
     }
     out
 }
-
-/// Candidate profile roots for a channel, resolved from the environment.
 
 /// Candidate profile roots for a channel, resolved from the environment.
 pub fn profile_roots(ch: &BrowserChannel) -> Vec<Root> {
@@ -565,10 +558,6 @@ fn newest_cookie_db(root: &Path, filename: &str) -> Option<(PathBuf, String)> {
     best.map(|(p, profile, _)| (p, profile))
 }
 
-/// A non-empty regular file. Chromium creates a zero-length `Default/Cookies`
-/// before the first run, and that placeholder must not shadow a populated
-/// secondary profile.
-
 /// Locate a cookie DB among `roots`. Pure — see [`roots_for`].
 ///
 /// Within a per-profile root the most recently written populated database
@@ -605,14 +594,9 @@ pub fn find_cookie_db_in(roots: &[Root], per_profile: bool, filename: &str) -> O
 
 /// Locate a channel's cookie database: the most recently modified populated
 /// profile, the same one gallery-dl would read.
-
-/// Locate a channel's cookie database: the most recently modified populated
-/// profile, the same one gallery-dl would read.
 pub fn find_cookie_db(ch: &BrowserChannel, filename: &str) -> Option<CookieDb> {
     find_cookie_db_in(&profile_roots(ch), ch.per_profile, filename)
 }
-
-/// All channels that actually have a cookie database on this machine.
 
 /// All channels that actually have a cookie database on this machine.
 pub fn available_channels(filename: &str) -> Vec<(&'static BrowserChannel, CookieDb)> {
@@ -621,8 +605,6 @@ pub fn available_channels(filename: &str) -> Vec<(&'static BrowserChannel, Cooki
         .filter_map(|c| find_cookie_db(c, filename).map(|db| (c, db)))
         .collect()
 }
-
-/// Whether an executable for a channel is on `$PATH`.
 
 /// Whether an executable for a channel is on `$PATH`.
 pub fn binary_for(ch: &BrowserChannel) -> Option<PathBuf> {

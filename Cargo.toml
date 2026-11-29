@@ -78,7 +78,7 @@ unsafe_code = "forbid"
 
 [lints.clippy]
 unwrap_used = "deny"
-expect_used = "warn"
+expect_used = "deny"
 
 [package.metadata.cargo-semver-checks.lints]
 struct_marked_non_exhaustive = "allow"

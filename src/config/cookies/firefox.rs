@@ -150,13 +150,6 @@ pub(crate) fn read_firefox_cookies(db_copy: &std::path::Path, domains: &[&str]) 
 /// release target cross-compilable with zero C in the tree:
 ///   1. the `sqlite3` CLI, if present;
 ///   2. python3's stdlib `sqlite3` module otherwise.
-/// Extract cookies for `domains` from the most recent Firefox cookies.sqlite
-/// (unencrypted SQLite, read from a copy so browser locks never matter).
-///
-/// Uses external readers instead of linking SQLite C code — keeps every
-/// release target cross-compilable with zero C in the tree:
-///   1. the `sqlite3` CLI, if present;
-///   2. python3's stdlib `sqlite3` module otherwise.
 pub fn capture_firefox(sites: &[String], profile_name: &str) -> Result<(PathBuf, usize), String> {
     if sites.is_empty() {
         return Err("no networks selected".to_string());
