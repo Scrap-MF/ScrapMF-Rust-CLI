@@ -52,7 +52,7 @@ impl Default for Plugins {
 /// Backend resolution overrides. By default scrapmf uses its own bundled,
 /// pinned gallery-dl (installed via `scrapmf setup`) and never the user's
 /// system installation.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Backend {
     /// Explicit path to a gallery-dl binary overriding even the bundled one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -60,6 +60,20 @@ pub struct Backend {
     /// Offer to install the bundled gallery-dl on first interactive run.
     #[serde(default = "default_auto_install")]
     pub auto_install_backends: bool,
+    /// Use the managed Python venv backend (modern OpenSSL) instead of the
+    /// standalone PyInstaller binary. Defaults to true.
+    #[serde(default = "default_true")]
+    pub use_python: bool,
+}
+
+impl Default for Backend {
+    fn default() -> Self {
+        Self {
+            gallery_dl_path: None,
+            auto_install_backends: default_auto_install(),
+            use_python: default_true(),
+        }
+    }
 }
 
 fn default_auto_install() -> bool {

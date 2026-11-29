@@ -158,7 +158,7 @@ pub fn collect(verbose: u8) -> (Vec<CheckLine>, bool) {
                 // without noticing they disagreed, which is exactly the state
                 // that reproduced a fixed upstream bug and read as a scrapmf bug.
                 let managed = matches!(source, crate::application::backend::Source::Managed(_));
-                let drifted = managed && v != crate::application::backend::GALLERY_DL_PIN;
+                let drifted = managed && v != crate::application::backend::gallery_dl_pin();
                 out.push(CheckLine {
                     level: if drifted { Level::Warn } else { Level::Success },
                     text: if drifted {
@@ -167,7 +167,7 @@ pub fn collect(verbose: u8) -> (Vec<CheckLine>, bool) {
                             &[
                                 ("v", &v),
                                 ("label", source.label()),
-                                ("pin", crate::application::backend::GALLERY_DL_PIN),
+                                ("pin", &crate::application::backend::gallery_dl_pin()),
                             ],
                         )
                     } else {
@@ -175,7 +175,7 @@ pub fn collect(verbose: u8) -> (Vec<CheckLine>, bool) {
                             let pinned = if managed {
                                 crate::i18n::tf(
                                     "doctor_gallery_dl_pinned",
-                                    &[("pin", crate::application::backend::GALLERY_DL_PIN)],
+                                    &[("pin", &crate::application::backend::gallery_dl_pin())],
                                 )
                             } else {
                                 String::new()
