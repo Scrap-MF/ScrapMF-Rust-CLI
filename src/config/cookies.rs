@@ -487,6 +487,114 @@ fn newest_firefox_cookie_db() -> Option<PathBuf> {
     best.map(|(_, p)| p)
 }
 
+/// Read Firefox cookies from a copied `cookies.sqlite` using the embedded
+/// `rusqlite` (bundled SQLite) — no external `sqlite3`/`python` required.
+///
+/// Returns the filtered cookies for `domains`, or an error if the database
+/// cannot be read or its schema is unexpected (caller falls back to the
+/// external reader).
+fn read_firefox_cookies_rusqlite(
+    db_copy: &std::path::Path,
+    domains: &[&str],
+) -> Result<Vec<StoredCookie>, String> {
+    let conn = rusqlite::Connection::open_with_flags(
+        db_copy,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .map_err(|e| format!("rusqlite open failed: {e}"))?;
+
+    // Probe the schema: older Firefox versions may lack isHttpOnly or use
+    // different column names. If the query fails, the caller falls back.
+    let mut stmt = conn
+        .prepare("SELECT host, name, value, path, COALESCE(expiry, 0), isSecure, isHttpOnly FROM moz_cookies")
+        .map_err(|e| format!("rusqlite prepare failed: {e}"))?;
+
+    let mut rows = stmt
+        .query([])
+        .map_err(|e| format!("rusqlite query failed: {e}"))?;
+
+    let mut out: Vec<StoredCookie> = Vec::new();
+    while let Some(row) = rows.next().map_err(|e| format!("rusqlite row failed: {e}"))? {
+        let host: String = row.get(0).map_err(|e| format!("rusqlite col0: {e}"))?;
+        let name: String = row.get(1).map_err(|e| format!("rusqlite col1: {e}"))?;
+        if name.is_empty() {
+            continue;
+        }
+        let value: String = row.get(2).map_err(|e| format!("rusqlite col2: {e}"))?;
+        let path: String = row.get(3).map_err(|e| format!("rusqlite col3: {e}"))?;
+        let expires: i64 = row.get(4).map_err(|e| format!("rusqlite col4: {e}"))?;
+        let secure_int: i64 = row.get(5).map_err(|e| format!("rusqlite col5: {e}"))?;
+        let http_only_int: i64 = row.get(6).map_err(|e| format!("rusqlite col6: {e}"))?;
+
+        let cookie = StoredCookie {
+            encrypted_value: Vec::new(),
+            domain: host.clone(),
+            include_subdomains: true,
+            path,
+            secure: secure_int == 1,
+            expires,
+            name,
+            value,
+            http_only: http_only_int == 1,
+        };
+        if domains
+            .iter()
+            .any(|d| cookie.domain == *d || cookie.domain.ends_with(&format!(".{d}")))
+        {
+            out.push(cookie);
+        }
+    }
+    Ok(out)
+}
+
+/// Read Firefox cookies from a copied `cookies.sqlite`, preferring the embedded
+/// rusqlite and falling back to external `sqlite3`/`python` readers.
+fn read_firefox_cookies(db_copy: &std::path::Path, domains: &[&str]) -> Vec<StoredCookie> {
+    // 1) Embedded rusqlite (no external tool needed).
+    if let Ok(cookies) = read_firefox_cookies_rusqlite(db_copy, domains)
+        && !cookies.is_empty()
+    {
+        return cookies;
+    }
+    // 2) External fallback (sqlite3 CLI / python).
+    if let Ok(rows) = sqlite_read_rows(
+        db_copy,
+        "host,name,value,path,COALESCE(expiry,0),isSecure,isHttpOnly",
+        "moz_cookies",
+    ) {
+        let mut cookies: Vec<StoredCookie> = Vec::new();
+        for row in rows {
+            if row.len() != 7 || row[1].is_empty() {
+                continue;
+            }
+            let Ok(expires) = row[4].parse::<i64>() else {
+                continue;
+            };
+            let cookie = StoredCookie {
+                encrypted_value: Vec::new(),
+                domain: row[0].clone(),
+                include_subdomains: true,
+                path: row[3].clone(),
+                secure: row[5] == "1",
+                expires,
+                name: row[1].clone(),
+                value: row[2].clone(),
+                http_only: row[6] == "1",
+            };
+            if domains
+                .iter()
+                .any(|d| cookie.domain == *d || cookie.domain.ends_with(&format!(".{d}")))
+            {
+                cookies.push(cookie);
+            }
+        }
+        if !cookies.is_empty() {
+            return cookies;
+        }
+    }
+    Vec::new()
+}
+
 /// Extract cookies for `domains` from the most recent Firefox cookies.sqlite
 /// (unencrypted SQLite, read from a copy so browser locks never matter).
 ///
@@ -514,37 +622,7 @@ pub fn capture_firefox(sites: &[String], profile_name: &str) -> Result<(PathBuf,
     crate::config::fs::restrict_perms(&tmp, false);
 
     let result = (|| {
-        let rows = sqlite_read_rows(
-            &tmp,
-            "host,name,value,path,COALESCE(expiry,0),isSecure,isHttpOnly",
-            "moz_cookies",
-        )?;
-        let mut cookies: Vec<StoredCookie> = Vec::new();
-        for row in rows {
-            if row.len() != 7 || row[1].is_empty() {
-                continue;
-            }
-            let Ok(expires) = row[4].parse::<i64>() else {
-                continue;
-            };
-            let cookie = StoredCookie {
-                encrypted_value: Vec::new(),
-                domain: row[0].clone(),
-                include_subdomains: true,
-                path: row[3].clone(),
-                secure: row[5] == "1",
-                expires,
-                name: row[1].clone(),
-                value: row[2].clone(),
-                http_only: row[6] == "1",
-            };
-            if domains
-                .iter()
-                .any(|d| cookie.domain == *d || cookie.domain.ends_with(&format!(".{d}")))
-            {
-                cookies.push(cookie);
-            }
-        }
+        let cookies = read_firefox_cookies(&tmp, &domains);
         if cookies.is_empty() {
             return Err(format!(
                 "no cookies found for {} in this Firefox session — open the \
@@ -2507,7 +2585,7 @@ mod ig_account_hint_tests {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod capture_staleness_tests {
-    use super::capture_predates_browser;
+    use super::{capture_predates_browser, read_firefox_cookies, read_firefox_cookies_rusqlite};
     use std::path::Path;
 
     #[test]
@@ -2545,5 +2623,44 @@ mod capture_staleness_tests {
         std::fs::write(&capture, "x").expect("seed");
         // The capture was just written, the browser database is not newer.
         assert!(!capture_predates_browser(&capture, "brave-origin"));
+    }
+
+    #[test]
+    fn rusqlite_reads_firefox_cookies_without_external_tools() {
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let db = dir.path().join("cookies.sqlite");
+        let conn = rusqlite::Connection::open(&db).expect("open");
+        conn.execute_batch(
+            "CREATE TABLE moz_cookies (host TEXT, name TEXT, value TEXT, path TEXT, \
+             expiry INTEGER, isSecure INTEGER, isHttpOnly INTEGER);",
+        )
+        .expect("ddl");
+        conn.execute(
+            "INSERT INTO moz_cookies (host, name, value, path, expiry, isSecure, isHttpOnly) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            rusqlite::params![".instagram.com", "ds_user_id", "12345", "/", 1800000000i64, 1, 1],
+        )
+        .expect("insert");
+        drop(conn);
+
+        let domains = [".instagram.com", "instagram.com"];
+        let cookies = read_firefox_cookies_rusqlite(&db, &domains).expect("rusqlite read");
+        assert_eq!(cookies.len(), 1);
+        assert_eq!(cookies[0].name, "ds_user_id");
+        assert_eq!(cookies[0].value, "12345");
+        assert!(cookies[0].http_only);
+        assert!(cookies[0].secure);
+    }
+
+    #[test]
+    fn rusqlite_falls_back_on_bad_schema() {
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let db = dir.path().join("cookies.sqlite");
+        let conn = rusqlite::Connection::open(&db).expect("open");
+        conn.execute_batch("CREATE TABLE other (x INTEGER);").expect("ddl");
+        drop(conn);
+        let domains = [".instagram.com"];
+        let cookies = read_firefox_cookies(&db, &domains);
+        assert!(cookies.is_empty());
     }
 }

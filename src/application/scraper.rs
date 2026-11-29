@@ -1236,28 +1236,34 @@ fn run_one_sub_scrape_impl(
             && let Err(e) = &first
         {
             let msg = e.to_string();
-            if is_edge_block(&msg)
-                && let Ok(bin_path) = crate::providers::gallery_dl::GalleryDl::binary()
-                && let Some(fb) = crate::application::backend::fallback_for(&bin_path)
-            {
-                if let Some(hooks) = hooks {
-                    let hf = &mut hooks.on_log;
-                    hf(
-                        "[scrapmf] bundled gallery-dl blocked by Cloudflare (403); retrying with system gallery-dl",
+            if is_edge_block(&msg) {
+                let bin_path = crate::providers::gallery_dl::GalleryDl::binary().ok();
+                if let Some(fb) = bin_path
+                    .as_deref()
+                    .and_then(crate::application::backend::cloudflare_fallback)
+                {
+                    if let Some(hooks) = hooks {
+                        let hf = &mut hooks.on_log;
+                        hf(
+                            "[scrapmf] bundled gallery-dl blocked by Cloudflare (403); retrying with fallback gallery-dl",
+                        );
+                    }
+                    tracing::warn!(
+                        "bundled gallery-dl blocked by Cloudflare; retrying with fallback gallery-dl"
                     );
+                    let p = crate::providers::gallery_dl::GalleryDl;
+                    let mut sub_req = req.clone();
+                    sub_req.url = url.to_string();
+                    apply_sub_url_overrides(&mut sub_req, url);
+                    resolve_cookie_browser(&mut sub_req);
+                    let mut args2 = p.build_args(&sub_req)?;
+                    args2.push(std::ffi::OsString::from("--get-urls"));
+                    crate::process::Executor::run_inherited_checked(&fb.to_string_lossy(), &args2)?;
+                    return Ok(0);
+                } else if let Some(hooks) = hooks {
+                    let hf = &mut hooks.on_log;
+                    hf(&crate::application::backend::cloudflare_no_fallback_message());
                 }
-                tracing::warn!(
-                    "bundled gallery-dl blocked by Cloudflare; retrying with system gallery-dl"
-                );
-                let p = crate::providers::gallery_dl::GalleryDl;
-                let mut sub_req = req.clone();
-                sub_req.url = url.to_string();
-                apply_sub_url_overrides(&mut sub_req, url);
-                resolve_cookie_browser(&mut sub_req);
-                let mut args2 = p.build_args(&sub_req)?;
-                args2.push(std::ffi::OsString::from("--get-urls"));
-                crate::process::Executor::run_inherited_checked(&fb.to_string_lossy(), &args2)?;
-                return Ok(0);
             }
         }
         first?;
@@ -1307,20 +1313,26 @@ fn run_one_sub_scrape_impl(
         && let Err(e) = &run_res
     {
         let msg = e.to_string();
-        if is_edge_block(&msg)
-            && let Ok(bin_path) = crate::providers::gallery_dl::GalleryDl::binary()
-            && let Some(fb) = crate::application::backend::fallback_for(&bin_path)
-        {
-            if let Some(hooks) = hooks.as_deref_mut() {
-                let hf = &mut hooks.on_log;
-                hf(
-                    "[scrapmf] bundled gallery-dl blocked by Cloudflare (403); retrying with system gallery-dl",
+        if is_edge_block(&msg) {
+            let bin_path = crate::providers::gallery_dl::GalleryDl::binary().ok();
+            if let Some(fb) = bin_path
+                .as_deref()
+                .and_then(crate::application::backend::cloudflare_fallback)
+            {
+                if let Some(hooks) = hooks.as_deref_mut() {
+                    let hf = &mut hooks.on_log;
+                    hf(
+                        "[scrapmf] bundled gallery-dl blocked by Cloudflare (403); retrying with fallback gallery-dl",
+                    );
+                }
+                tracing::warn!(
+                    "bundled gallery-dl blocked by Cloudflare; retrying with fallback gallery-dl"
                 );
+                return run_one_sub_scrape_impl(req, url, dry_run, hooks, abort, Some(fb));
+            } else if let Some(hooks) = hooks.as_deref_mut() {
+                let hf = &mut hooks.on_log;
+                hf(&crate::application::backend::cloudflare_no_fallback_message());
             }
-            tracing::warn!(
-                "bundled gallery-dl blocked by Cloudflare; retrying with system gallery-dl"
-            );
-            return run_one_sub_scrape_impl(req, url, dry_run, hooks, abort, Some(fb));
         }
     }
 

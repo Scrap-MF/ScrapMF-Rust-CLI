@@ -103,6 +103,33 @@ pub fn fallback_for(ran: &Path) -> Option<PathBuf> {
     pick_fallback(managed_installed().as_deref(), ran, system_binary())
 }
 
+/// Best-effort fallback when the bundled gallery-dl is blocked by an
+/// anti-bot edge (Cloudflare 403): system binary first, then the managed
+/// Python venv (modern OpenSSL) when it exists and is distinct from `ran`.
+pub fn cloudflare_fallback(ran: &Path) -> Option<PathBuf> {
+    if let Some(fb) = fallback_for(ran) {
+        return Some(fb);
+    }
+    // If we are already running from the managed venv, nothing else to try.
+    if managed_venv_binary().is_some_and(|v| v == ran) {
+        return None;
+    }
+    managed_venv_binary().filter(|v| v != ran)
+}
+
+/// Human-readable guidance when no fallback binary is available.
+pub fn cloudflare_no_fallback_message() -> String {
+    "[scrapmf] bundled gallery-dl blocked by Cloudflare (403); no system or \
+     Python backend available to fall back to.\n  \
+     options:\n  \
+     1. Run `scrapmf setup` to install the Python backend (modern OpenSSL, \
+     passes Cloudflare).\n  \
+     2. Install gallery-dl system-wide: `pipx install gallery-dl` or \
+     `pip install gallery-dl`.\n  \
+     3. Set SCRAPMF_GALLERY_DL=/path/to/gallery-dl to use a custom binary."
+        .to_string()
+}
+
 /// Legacy constant kept for callers that reference the Linux asset directly.
 pub const GALLERY_DL_ASSET: &str = "gallery-dl.bin";
 
