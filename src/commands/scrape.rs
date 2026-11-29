@@ -21,6 +21,7 @@ pub fn run(
     no_archive: bool,
     profile_pic_only: bool,
     verbose: u8,
+    json: bool,
 ) -> Result<()> {
     let _ = verbose;
     // 1. Validate URL (trim, 2048, http/https)
@@ -176,7 +177,7 @@ pub fn run(
 
     // Request summary only when useful: dry-run or verbose.
     // Cookie file paths are never printed without explicit verbosity.
-    if dry_run || verbose > 0 {
+    if (dry_run || verbose > 0) && !json {
         crate::output::print_info(&crate::i18n::tf(
             "scrape_would_scrape",
             &[("url", &req.url)],
@@ -216,15 +217,17 @@ pub fn run(
         }
     }
 
-    let status = if provider.is_available() {
-        crate::i18n::t("available")
-    } else {
-        crate::i18n::t("not_available")
-    };
-    crate::output::print_info(&crate::i18n::tf(
-        "scrape_provider",
-        &[("name", provider.name()), ("status", &status)],
-    ));
+    if !json {
+        let status = if provider.is_available() {
+            crate::i18n::t("available")
+        } else {
+            crate::i18n::t("not_available")
+        };
+        crate::output::print_info(&crate::i18n::tf(
+            "scrape_provider",
+            &[("name", provider.name()), ("status", &status)],
+        ));
+    }
 
     // 6. Execute real (Phase 4)
     let site_label = format!(
@@ -232,15 +235,17 @@ pub fn run(
         req.preset.as_deref().unwrap_or("gallery-dl"),
         validated.host_str().unwrap_or("site")
     );
-    if dry_run {
-        // For dry-run, add --get-urls and execute to list URLs
-        println!("{}", crate::i18n::t("scrape_executing_dry_run"));
-    } else {
-        println!("{}", crate::i18n::t("scrape_executing_gallery_dl"));
+    if !json {
+        if dry_run {
+            // For dry-run, add --get-urls and execute to list URLs
+            println!("{}", crate::i18n::t("scrape_executing_dry_run"));
+        } else {
+            println!("{}", crate::i18n::t("scrape_executing_gallery_dl"));
+        }
     }
 
     let downloaded: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
-    let outcome = match run_scrape(&req, dry_run, &site_label, &downloaded) {
+    let outcome = match run_scrape(&req, dry_run, &site_label, &downloaded, json) {
         Ok(outcome) => outcome,
         Err(e) => {
             // User abort (Ctrl+C in dashboard): clean message + exit code 130
@@ -262,10 +267,14 @@ pub fn run(
         let (checked, issues) =
             crate::application::integrity::verify_run(&paths, effective_output.as_deref());
         // Quality audit: resolution + codec of every verified media file
-        if let Some(summary) = crate::application::integrity::quality_summary(&paths) {
+        if !json
+            && let Some(summary) = crate::application::integrity::quality_summary(&paths)
+        {
             crate::output::print_info(&summary);
         }
-        report_integrity(checked, &issues);
+        if !json {
+            report_integrity(checked, &issues);
+        }
         // Termux MediaScan — one scan per finished download (best-effort),
         // narrowed to the tree this run wrote. Runs before the ledger is
         // dropped, since the paths are what makes the narrowing possible.
@@ -280,35 +289,49 @@ pub fn run(
         drop(paths);
     }
 
-    if !outcome.skipped.is_empty() {
-        crate::output::print_note(&crate::i18n::tf(
-            "scrape_subextractors_skipped",
-            &[("n", &outcome.skipped.len().to_string())],
-        ));
-        for s in &outcome.skipped {
-            println!("  - {s}");
+    if !json {
+        if !outcome.skipped.is_empty() {
+            crate::output::print_note(&crate::i18n::tf(
+                "scrape_subextractors_skipped",
+                &[("n", &outcome.skipped.len().to_string())],
+            ));
+            for s in &outcome.skipped {
+                println!("  - {s}");
+            }
         }
-    }
-    if !outcome.failed.is_empty() {
-        crate::output::print_error(&crate::i18n::tf(
-            "scrape_subextractors_failed",
-            &[("n", &outcome.failed.len().to_string())],
-        ));
-        for f in &outcome.failed {
-            println!("  - {f}");
+        if !outcome.failed.is_empty() {
+            crate::output::print_error(&crate::i18n::tf(
+                "scrape_subextractors_failed",
+                &[("n", &outcome.failed.len().to_string())],
+            ));
+            for f in &outcome.failed {
+                println!("  - {f}");
+            }
         }
-    }
-    crate::output::print_success(&crate::i18n::tf(
-        "scrape_done_subextractors",
-        &[("n", &outcome.success_count.to_string())],
-    ));
+        crate::output::print_success(&crate::i18n::tf(
+            "scrape_done_subextractors",
+            &[("n", &outcome.success_count.to_string())],
+        ));
 
-    // Actionable hint when posts were lost to anti-bot challenges
-    if outcome.challenge_failures > 0 {
-        crate::output::print_note(&crate::i18n::tf(
-            "scrape_tiktok_challenge_failures",
-            &[("n", &outcome.challenge_failures.to_string())],
-        ));
+        // Actionable hint when posts were lost to anti-bot challenges
+        if outcome.challenge_failures > 0 {
+            crate::output::print_note(&crate::i18n::tf(
+                "scrape_tiktok_challenge_failures",
+                &[("n", &outcome.challenge_failures.to_string())],
+            ));
+        }
+    }
+
+    if json {
+        let files = downloaded.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        let obj = serde_json::json!({
+            "success_count": outcome.success_count,
+            "failed": outcome.failed,
+            "skipped": outcome.skipped,
+            "challenge_failures": outcome.challenge_failures,
+            "files": files,
+        });
+        println!("{}", serde_json::to_string(&obj).unwrap_or_default());
     }
 
     Ok(())
@@ -321,8 +344,9 @@ fn run_scrape(
     dry_run: bool,
     site_label: &str,
     downloaded: &Arc<std::sync::Mutex<Vec<String>>>,
+    json: bool,
 ) -> anyhow::Result<crate::application::scraper::ScrapeOutcome> {
-    if !dry_run && std::io::IsTerminal::is_terminal(&std::io::stdout()) {
+    if !json && !dry_run && std::io::IsTerminal::is_terminal(&std::io::stdout()) {
         // TTY: dashboard, single job, NO log panel per design. gallery-dl
         // lines are mirrored into a persistent run log instead — the
         // alternate screen cannot be copied from.
@@ -386,14 +410,18 @@ fn run_scrape(
             on_steps_plan: None,
             on_step: None,
             on_file: Box::new(move |path: &str| {
-                println!("{path}");
+                if !json {
+                    println!("{path}");
+                }
                 downloaded2
                     .lock()
                     .unwrap_or_else(|p| p.into_inner())
                     .push(path.to_string());
             }),
-            on_log: Box::new(|line: &str| {
-                eprintln!("{line}");
+            on_log: Box::new(move |line: &str| {
+                if !json {
+                    eprintln!("{line}");
+                }
             }),
         };
         crate::application::scraper::scrape_with_hooks(req, dry_run, Some(&mut hooks), &never)

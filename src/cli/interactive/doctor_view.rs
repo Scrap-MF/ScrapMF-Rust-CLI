@@ -22,7 +22,7 @@ pub(crate) fn show() {
                 crate::i18n::t("tui_error").replace("{e}", &e.to_string())
             );
             // Fallback: plain CLI output
-            let _ = crate::commands::doctor::run(1);
+            let _ = crate::commands::doctor::run(1, false);
             return;
         }
     };
@@ -30,7 +30,7 @@ pub(crate) fn show() {
     let backend = ratatui::backend::CrosstermBackend::new(std::io::stdout());
     let Ok(mut terminal) = ratatui::Terminal::new(backend) else {
         drop(guard);
-        let _ = crate::commands::doctor::run(1);
+        let _ = crate::commands::doctor::run(1, false);
         return;
     };
 

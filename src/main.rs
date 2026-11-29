@@ -94,6 +94,7 @@ fn main() -> Result<()> {
                 no_archive,
                 profile_pic_only,
                 cli.verbose,
+                cli.json,
             )
             .context("scrape command failed")?;
         }
@@ -115,7 +116,7 @@ fn main() -> Result<()> {
         }
         Some(Commands::Doctor) => {
             ensure_app_config();
-            commands::doctor::run(cli.verbose).context("doctor failed")?;
+            commands::doctor::run(cli.verbose, cli.json).context("doctor failed")?;
         }
         Some(Commands::Setup { yes }) => {
             ensure_app_config();
