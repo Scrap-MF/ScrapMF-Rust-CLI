@@ -32,6 +32,7 @@ pub struct StepsState {
 pub struct JobRow {
     pub label: String,
     pub files: usize,
+    pub bytes: u64,
     pub state: JobState,
     pub steps: Option<StepsState>,
 }
@@ -52,6 +53,7 @@ impl DashboardState {
                 .map(|label| JobRow {
                     label,
                     files: 0,
+                    bytes: 0,
                     state: JobState::Pending,
                     steps: None,
                 })
@@ -95,6 +97,12 @@ impl DashboardState {
         }
     }
 
+    pub fn add_bytes(&mut self, idx: usize, n: u64) {
+        if let Some(job) = self.jobs.get_mut(idx) {
+            job.bytes = job.bytes.saturating_add(n);
+        }
+    }
+
     /// Mark job done (with file count) or failed with a message.
     pub fn finish_ok(&mut self, idx: usize) {
         if let Some(job) = self.jobs.get_mut(idx) {
@@ -133,10 +141,14 @@ fn log_window<'a>(logs: &'a [&'a String], scroll: usize, rows: usize) -> &'a [&'
 /// One rendered job row (pure — unit-testable).
 fn job_line(job: &JobRow, index: usize, total: usize) -> String {
     let files = if matches!(job.state, JobState::Running | JobState::Done(_)) {
-        format!(
+        let mut s = format!(
             " · {}",
             crate::i18n::tf("dashboard_files", &[("n", &job.files.to_string())])
-        )
+        );
+        if job.bytes > 0 {
+            s.push_str(&format!(" · {} B", job.bytes));
+        }
+        s
     } else {
         String::new()
     };
@@ -486,6 +498,7 @@ mod tests {
         JobRow {
             label: "instagram:example_user · posts".into(),
             files: 0,
+            bytes: 0,
             state,
             steps: None,
         }

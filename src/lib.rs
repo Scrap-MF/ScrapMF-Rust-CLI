@@ -5,6 +5,7 @@ pub mod commands;
 pub mod config;
 pub mod domain;
 pub mod error;
+pub mod error_report;
 pub mod i18n;
 pub mod output;
 pub mod plugins;

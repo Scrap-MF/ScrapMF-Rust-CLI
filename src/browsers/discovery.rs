@@ -1,259 +1,12 @@
-//! Browser channel registry — the single source of truth for locating browser
-//! cookie databases and the OS keyring entries that decrypt them.
-//!
-//! Before this module the path list was duplicated in three places and the
-//! copies had drifted: `config::cookies::chromium_paths` ignored
-//! `XDG_CONFIG_HOME` and knew nothing about Brave Origin, while
-//! `providers::browser` knew about Brave Origin and respected XDG, and
-//! `commands::doctor` hardcoded `Brave-Browser` yet again. A user who migrated
-//! to Brave Origin was silently pointed at the abandoned `Brave-Browser`
-//! profile because that directory still existed. Everything now reads from
-//! [`channels()`].
-//!
-//! Two facts drive the layout:
-//!
-//! * Browsers ship under several channels (`Brave-Browser`, `Brave-Origin`,
-//!   `-Beta`, `-Nightly`, …) and each uses a *different* profile directory, so
-//!   a channel is an explicit choice rather than a first-found guess.
-//! * Chromium-family cookie values are `v11`-encrypted with a key held in the
-//!   desktop keyring. The KWallet folder is **per product** (`Brave Keys`,
-//!   `Chrome Keys`, …) and *not* the shared `Chromium Keys` — reading the
-//!   wrong folder silently yields no key at all, which surfaces as
-//!   "no cookies could be decrypted".
-
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
 
-/// One installable browser channel.
-pub struct BrowserChannel {
-    /// Stable key used by the CLI, config and cookie profiles.
-    pub id: &'static str,
-    /// Human label for menus and diagnostics.
-    pub display: &'static str,
-    /// Executable names to probe, most specific first.
-    pub bins: &'static [&'static str],
-    /// Profile roots relative to the config home, in priority order.
-    pub rel_dirs: &'static [&'static str],
-    /// Flatpak application id, for the sandboxed config home.
-    pub flatpak_id: Option<&'static str>,
-    /// Snap name, for the snap config home.
-    pub snap_name: Option<&'static str>,
-    /// Whether the cookie DB lives in a per-profile subdirectory.
-    pub per_profile: bool,
-    /// KWallet folders to try, most likely first.
-    pub kwallet_folders: &'static [&'static str],
-    /// KWallet entry name holding the safe-storage key.
-    pub kwallet_key: &'static str,
-    /// Secret Service `application` attribute candidates.
-    pub secret_apps: &'static [&'static str],
-}
+use super::{BrowserChannel, CookieDb, CHANNELS, is_populated_db};
 
-const FIREFOX_BINS: &[&str] = &["firefox", "firefox-esr", "firefox-nightly"];
-// Brave ships under many names, and each build owns its own profile directory.
-// A channel counts as installed only when ITS binary and ITS cookie database
-// both turn up, so the bin list must be per-channel rather than shared: with one
-// shared list, `brave-origin-stable` satisfied the probe for plain `brave`, and
-// the leftover profile directory of an uninstalled browser then looked like a
-// working install. The de-branded Origin builds are the sharpest case — the
-// system package installs `brave-origin-stable` and none of the branded names.
-const BRAVE_BINS: &[&str] = &["brave", "brave-browser", "brave-browser-stable"];
-const BRAVE_ORIGIN_BINS: &[&str] = &["brave-origin", "brave-origin-stable"];
-const BRAVE_BETA_BINS: &[&str] = &["brave-beta", "brave-browser-beta"];
-const BRAVE_NIGHTLY_BINS: &[&str] = &["brave-nightly", "brave-browser-nightly"];
-const BRAVE_ORIGIN_BETA_BINS: &[&str] = &["brave-origin-beta"];
-const BRAVE_ORIGIN_NIGHTLY_BINS: &[&str] = &["brave-origin-nightly"];
+pub type Root = (PathBuf, &'static str);
 
-// Brave ships the same engine under many channel names. Each one keeps its own
-// profile directory, but the KWallet entry is a single per-product record, so
-// all of them share the folder/key pair and both `brave` and `brave-origin`
-// are probed as Secret Service attributes (Brave Origin is a de-branded build
-// and the attribute it registers has changed across releases).
-const BRAVE_KWALLET_FOLDERS: &[&str] = &["Brave Keys", "Chromium Keys"];
-const BRAVE_SECRET_APPS: &[&str] = &["brave", "brave-origin"];
-
-macro_rules! brave_channel {
-    ($id:literal, $display:literal, $rel:literal, $bins:expr) => {
-        BrowserChannel {
-            id: $id,
-            display: $display,
-            bins: $bins,
-            rel_dirs: &[concat!("BraveSoftware/", $rel)],
-            flatpak_id: Some("com.brave.Browser"),
-            snap_name: Some("brave"),
-            per_profile: true,
-            kwallet_folders: BRAVE_KWALLET_FOLDERS,
-            kwallet_key: "Brave Safe Storage",
-            secret_apps: BRAVE_SECRET_APPS,
-        }
-    };
-}
-
-pub const CHANNELS: &[BrowserChannel] = &[
-    brave_channel!("brave", "Brave", "Brave-Browser", BRAVE_BINS),
-    brave_channel!(
-        "brave-origin",
-        "Brave Origin",
-        "Brave-Origin",
-        BRAVE_ORIGIN_BINS
-    ),
-    brave_channel!(
-        "brave-beta",
-        "Brave Beta",
-        "Brave-Browser-Beta",
-        BRAVE_BETA_BINS
-    ),
-    brave_channel!(
-        "brave-nightly",
-        "Brave Nightly",
-        "Brave-Browser-Nightly",
-        BRAVE_NIGHTLY_BINS
-    ),
-    brave_channel!(
-        "brave-origin-beta",
-        "Brave Origin Beta",
-        "Brave-Origin-Beta",
-        BRAVE_ORIGIN_BETA_BINS
-    ),
-    brave_channel!(
-        "brave-origin-nightly",
-        "Brave Origin Nightly",
-        "Brave-Origin-Nightly",
-        BRAVE_ORIGIN_NIGHTLY_BINS
-    ),
-    BrowserChannel {
-        id: "chrome",
-        display: "Chrome",
-        bins: &["google-chrome", "google-chrome-stable", "chrome"],
-        rel_dirs: &["google-chrome"],
-        flatpak_id: Some("com.google.Chrome"),
-        snap_name: Some("chrome"),
-        per_profile: true,
-        kwallet_folders: &["Chrome Keys", "Chromium Keys"],
-        kwallet_key: "Chrome Safe Storage",
-        secret_apps: &["chrome"],
-    },
-    BrowserChannel {
-        id: "chromium",
-        display: "Chromium",
-        bins: &["chromium", "chromium-browser"],
-        rel_dirs: &["chromium"],
-        flatpak_id: Some("org.chromium.Chromium"),
-        snap_name: Some("chromium"),
-        per_profile: true,
-        kwallet_folders: &["Chromium Keys"],
-        kwallet_key: "Chromium Safe Storage",
-        secret_apps: &["chromium"],
-    },
-    BrowserChannel {
-        id: "edge",
-        display: "Edge",
-        bins: &[
-            "microsoft-edge",
-            "microsoft-edge-stable",
-            "microsoft-edge-beta",
-            "microsoft-edge-dev",
-        ],
-        rel_dirs: &["microsoft-edge"],
-        flatpak_id: Some("com.microsoft.Edge"),
-        snap_name: None,
-        per_profile: true,
-        kwallet_folders: &["Chrome Keys", "Chromium Keys"],
-        kwallet_key: "Microsoft Edge Safe Storage",
-        secret_apps: &["microsoft-edge"],
-    },
-    BrowserChannel {
-        id: "vivaldi",
-        display: "Vivaldi",
-        bins: &["vivaldi", "vivaldi-stable"],
-        rel_dirs: &["vivaldi"],
-        flatpak_id: Some("com.vivaldi.Vivaldi"),
-        snap_name: Some("vivaldi"),
-        per_profile: true,
-        kwallet_folders: &["Chrome Keys", "Chromium Keys"],
-        kwallet_key: "Vivaldi Safe Storage",
-        secret_apps: &["vivaldi-stable"],
-    },
-    BrowserChannel {
-        id: "opera",
-        display: "Opera",
-        bins: &["opera", "opera-stable"],
-        rel_dirs: &["opera"],
-        flatpak_id: Some("com.opera.Opera"),
-        snap_name: None,
-        // Opera keeps its cookie DB at the profile root, not per profile.
-        per_profile: false,
-        kwallet_folders: &["Chromium Keys"],
-        kwallet_key: "Opera Safe Storage",
-        secret_apps: &["opera"],
-    },
-    BrowserChannel {
-        id: "firefox",
-        display: "Firefox",
-        bins: FIREFOX_BINS,
-        rel_dirs: &["mozilla/firefox"],
-        flatpak_id: Some("org.mozilla.firefox"),
-        snap_name: Some("firefox"),
-        // Firefox is a separate code path (plaintext SQLite, no keyring).
-        per_profile: true,
-        kwallet_folders: &[],
-        kwallet_key: "",
-        secret_apps: &[],
-    },
-];
-
-/// All channels that use the Chromium v10/v11 keyring encryption.
-pub fn chromium_channels() -> impl Iterator<Item = &'static BrowserChannel> {
-    CHANNELS.iter().filter(|c| c.id != "firefox")
-}
-
-pub fn find_channel(id: &str) -> Option<&'static BrowserChannel> {
-    let id = id.to_lowercase();
-    CHANNELS.iter().find(|c| c.id == id)
-}
-
-/// The browser *family* name gallery-dl accepts in `--cookies-from-browser`.
-///
-/// gallery-dl knows a fixed set of families, not channels: every Brave build
-/// (`brave`, `brave-origin`, `brave-beta`, …) is `brave` to it. Passing a
-/// channel id makes it reject the whole spec with `Unsupported browser` and
-/// continue **without cookies**, which reaches the site as an anonymous
-/// request and surfaces as an HTTP 403 that looks like an expired session.
-pub fn gallery_dl_browser_name(ch: &BrowserChannel) -> Option<&'static str> {
-    Some(match ch.id {
-        "firefox" => "firefox",
-        "chrome" => "chrome",
-        "chromium" => "chromium",
-        "edge" => "edge",
-        "vivaldi" => "vivaldi",
-        "opera" => "opera",
-        id if id.starts_with("brave") => "brave",
-        _ => return None,
-    })
-}
-
-/// Filename of a channel's cookie database.
-pub fn cookie_db_filename(ch: &BrowserChannel) -> &'static str {
-    if ch.id == "firefox" {
-        "cookies.sqlite"
-    } else {
-        "Cookies"
-    }
-}
-
-/// Resolve a channel from a user-supplied label, tolerating case and spaces
-/// ("Brave Origin" → `brave-origin`).
-pub fn resolve_channel(input: &str) -> Option<&'static BrowserChannel> {
-    let norm = |s: &str| -> String {
-        s.chars()
-            .filter(|c| c.is_ascii_alphanumeric())
-            .map(|c| c.to_ascii_lowercase())
-            .collect()
-    };
-    let want = norm(input);
-    CHANNELS
-        .iter()
-        .find(|c| norm(c.id) == want || norm(c.display) == want)
-}
+// Re-export registry helpers used by tests in this module.
+#[allow(unused_imports)]
+pub use super::{find_channel, resolve_channel, gallery_dl_browser_name, cookie_db_filename, chromium_channels};
 
 /// Config home, honouring `XDG_CONFIG_HOME`. This is what `dirs::config_dir`
 /// does; it is wrapped here so every caller agrees on the definition.
@@ -271,14 +24,6 @@ pub fn home() -> Option<PathBuf> {
 }
 
 /// A candidate profile root and which packaging supplied it.
-pub type Root = (PathBuf, &'static str);
-
-/// Candidate profile roots for a channel, in priority order: native install
-/// first, then Flatpak, then snap.
-///
-/// Pure: the roots are passed in rather than read from the environment so this
-/// stays testable without mutating `XDG_CONFIG_HOME` (which would need `unsafe`
-/// on Rust 2024, and this crate forbids unsafe).
 pub fn roots_for(ch: &BrowserChannel, chome: &Path, home: Option<&Path>) -> Vec<Root> {
     let mut out = Vec::new();
     for rel in ch.rel_dirs {
@@ -330,11 +75,29 @@ pub fn profile_roots(ch: &BrowserChannel) -> Vec<Root> {
         out.extend(roots_for(ch, &config_home(), home().as_deref()));
         out
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        let mut out = Vec::new();
+        if let Some(home) = home() {
+            let base = home.join("Library").join("Application Support");
+            let rels: &[&str] = if ch.id == "firefox" {
+                &["Firefox/Profiles"]
+            } else {
+                ch.rel_dirs
+            };
+            for rel in rels {
+                out.push((base.join(rel), "native"));
+            }
+        }
+        out
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
     {
         roots_for(ch, &config_home(), home().as_deref())
     }
 }
+
+#[cfg(windows)]
 
 #[cfg(windows)]
 fn windows_rel_dirs(ch: &BrowserChannel) -> &'static [&'static str] {
@@ -371,160 +134,6 @@ fn windows_rel_dirs(ch: &BrowserChannel) -> &'static [&'static str] {
 /// `kwallet-query` is the legacy KDE 4 tool and is absent from a modern Plasma 6
 /// install, which ships `kwalletctl6`. Probing only the legacy name made KWallet
 /// support look permanently broken on current KDE.
-pub const KWALLET_CLIENTS: &[&str] = &[
-    "kwalletctl6",
-    "kwallet-query6",
-    "kwalletctl5",
-    "kwallet-query",
-];
-
-/// Candidate binaries, whether or not installed.
-pub fn kwallet_clients() -> &'static [&'static str] {
-    KWALLET_CLIENTS
-}
-
-/// A located cookie database plus the profile it came from.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CookieDb {
-    pub path: PathBuf,
-    /// Profile directory name (`Default`, `Profile 2`, …). Empty when the
-    /// channel keeps the DB at the profile root.
-    pub profile: String,
-    /// Which packaging supplied it: `native`, `flatpak` or `snap`.
-    pub origin: &'static str,
-}
-
-/// The most recently modified file named `filename` under `root`, with the name
-/// of the directory that contained it. Prefers the newest write time so a
-/// freshly-used profile wins over a stale `Default`.
-fn newest_cookie_db(root: &Path, filename: &str) -> Option<(PathBuf, String)> {
-    let mut best: Option<(PathBuf, String, SystemTime)> = None;
-    let mut stack = vec![root.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let p = entry.path();
-            // Do not follow symlinks: a crafted profile tree must not escape
-            // the expected root or create traversal/DoS cycles.
-            let is_real_dir = std::fs::symlink_metadata(&p)
-                .map(|m| m.file_type().is_dir() && !m.file_type().is_symlink())
-                .unwrap_or(false);
-            if is_real_dir {
-                stack.push(p);
-            } else if p.file_name().is_some_and(|n| n == filename)
-                && let Ok(md) = std::fs::metadata(&p)
-                && md.len() > 0
-            {
-                let mtime = md.modified().unwrap_or(SystemTime::UNIX_EPOCH);
-                // Chromium recently moved its cookie database under a `Network`
-                // subdirectory (`.../Default/Network/Cookies`). The profile is
-                // still `Default`, not `Network`, and gallery-dl expects the
-                // profile directory rather than the `Network` folder.
-                let profile = (|| {
-                    let parent = p.parent()?;
-                    let name = parent.file_name()?.to_string_lossy().into_owned();
-                    if name == "Network" {
-                        parent
-                            .parent()
-                            .and_then(|d| d.file_name())
-                            .map(|n| n.to_string_lossy().into_owned())
-                    } else {
-                        Some(name)
-                    }
-                })()
-                .unwrap_or_default();
-                if best.as_ref().is_none_or(|(_, _, t)| mtime > *t) {
-                    best = Some((p, profile, mtime));
-                }
-            }
-        }
-    }
-    best.map(|(p, profile, _)| (p, profile))
-}
-
-/// A non-empty regular file. Chromium creates a zero-length `Default/Cookies`
-/// before the first run, and that placeholder must not shadow a populated
-/// secondary profile.
-fn is_populated_db(path: &Path) -> bool {
-    path.is_file()
-        && std::fs::metadata(path)
-            .map(|m| m.len() > 0)
-            .unwrap_or(false)
-}
-
-/// Locate a cookie DB among `roots`. Pure — see [`roots_for`].
-///
-/// Within a per-profile root the most recently written populated database
-/// wins, matching gallery-dl's own `_find_most_recently_used_file`. A hard
-/// preference for `Default` read a stale profile while the browser rotated its
-/// session in the profile the user actually had open, and the site then
-/// refused the old value with an HTTP 403.
-pub fn find_cookie_db_in(roots: &[Root], per_profile: bool, filename: &str) -> Option<CookieDb> {
-    for (root, origin) in roots {
-        if !root.is_dir() {
-            continue;
-        }
-        if per_profile {
-            if let Some((path, profile)) = newest_cookie_db(root, filename) {
-                return Some(CookieDb {
-                    path,
-                    profile,
-                    origin,
-                });
-            }
-        } else {
-            let db = root.join(filename);
-            if is_populated_db(&db) {
-                return Some(CookieDb {
-                    path: db,
-                    profile: String::new(),
-                    origin,
-                });
-            }
-        }
-    }
-    None
-}
-
-/// Locate a channel's cookie database: the most recently modified populated
-/// profile, the same one gallery-dl would read.
-pub fn find_cookie_db(ch: &BrowserChannel, filename: &str) -> Option<CookieDb> {
-    find_cookie_db_in(&profile_roots(ch), ch.per_profile, filename)
-}
-
-/// All channels that actually have a cookie database on this machine.
-pub fn available_channels(filename: &str) -> Vec<(&'static BrowserChannel, CookieDb)> {
-    CHANNELS
-        .iter()
-        .filter_map(|c| find_cookie_db(c, filename).map(|db| (c, db)))
-        .collect()
-}
-
-/// Whether an executable for a channel is on `$PATH`.
-pub fn binary_for(ch: &BrowserChannel) -> Option<PathBuf> {
-    #[cfg(windows)]
-    {
-        for name in windows_bin_candidates(ch) {
-            if let Ok(p) = which::which(name) {
-                return Some(p);
-            }
-        }
-        // Many Windows browsers are installed under well-known locations but
-        // are not on PATH (Brave, Chrome, Edge, ...). Probe those before
-        // giving up so cookie capture keeps working on a stock Windows install.
-        for dir in windows_install_dirs(ch) {
-            for name in windows_bin_candidates(ch) {
-                let p = dir.join(name);
-                if p.is_file() {
-                    return Some(p);
-                }
-            }
-        }
-    }
-    ch.bins.iter().find_map(|b| which::which(b).ok())
-}
 
 #[cfg(windows)]
 fn windows_install_dirs(ch: &BrowserChannel) -> Vec<PathBuf> {
@@ -554,6 +163,8 @@ fn windows_install_dirs(ch: &BrowserChannel) -> Vec<PathBuf> {
     }
     dirs
 }
+
+#[cfg(windows)]
 
 #[cfg(windows)]
 fn windows_bin_candidates(ch: &BrowserChannel) -> &'static [&'static str] {
@@ -852,7 +463,7 @@ mod tests {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod channel_bin_tests {
-    use super::{CHANNELS, find_channel};
+    use super::super::{CHANNELS, find_channel};
 
     /// A Brave Origin install publishes `brave-origin-stable` and none of the
     /// branded names. With those missing from the probe list the channel
@@ -911,4 +522,126 @@ mod channel_bin_tests {
         assert!(branded.rel_dirs[0].ends_with("Brave-Browser"));
         assert_ne!(origin.rel_dirs, branded.rel_dirs);
     }
+}
+
+/// The most recently modified file named `filename` under `root`, with the name
+/// of the directory that contained it. Prefers the newest write time so a
+/// freshly-used profile wins over a stale `Default`.
+fn newest_cookie_db(root: &Path, filename: &str) -> Option<(PathBuf, String)> {
+    let mut best: Option<(PathBuf, String, std::time::SystemTime)> = None;
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let p = entry.path();
+            // Do not follow symlinks: a crafted profile tree must not escape
+            // the expected root or create traversal/DoS cycles.
+            let is_real_dir = std::fs::symlink_metadata(&p)
+                .map(|m| m.file_type().is_dir() && !m.file_type().is_symlink())
+                .unwrap_or(false);
+            if is_real_dir {
+                stack.push(p);
+            } else if p.file_name().is_some_and(|n| n == filename)
+                && let Ok(md) = std::fs::metadata(&p)
+                && md.len() > 0
+            {
+                let mtime = md.modified().unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+                // Chromium recently moved its cookie database under a `Network`
+                // subdirectory (`.../Default/Network/Cookies`). The profile is
+                // still `Default`, not `Network`, and gallery-dl expects the
+                // profile directory rather than the `Network` folder.
+                let profile = (|| {
+                    let parent = p.parent()?;
+                    let name = parent.file_name()?.to_string_lossy().into_owned();
+                    if name == "Network" {
+                        parent
+                            .parent()
+                            .and_then(|d| d.file_name())
+                            .map(|n| n.to_string_lossy().into_owned())
+                    } else {
+                        Some(name)
+                    }
+                })()
+                .unwrap_or_default();
+                if best.as_ref().is_none_or(|(_, _, t)| mtime > *t) {
+                    best = Some((p, profile, mtime));
+                }
+            }
+        }
+    }
+    best.map(|(p, profile, _)| (p, profile))
+}
+
+/// Locate a cookie DB among `roots`. Pure — see [`roots_for`].
+///
+/// Within a per-profile root the most recently written populated database
+/// wins, matching gallery-dl's own `_find_most_recently_used_file`. A hard
+/// preference for `Default` read a stale profile while the browser rotated its
+/// session in the profile the user actually had open, and the site then
+/// refused the old value with an HTTP 403.
+pub fn find_cookie_db_in(roots: &[Root], per_profile: bool, filename: &str) -> Option<CookieDb> {
+    for (root, origin) in roots {
+        if !root.is_dir() {
+            continue;
+        }
+        if per_profile {
+            if let Some((path, profile)) = newest_cookie_db(root, filename) {
+                return Some(CookieDb {
+                    path,
+                    profile,
+                    origin,
+                });
+            }
+        } else {
+            let db = root.join(filename);
+            if is_populated_db(&db) {
+                return Some(CookieDb {
+                    path: db,
+                    profile: String::new(),
+                    origin,
+                });
+            }
+        }
+    }
+    None
+}
+
+/// Locate a channel's cookie database: the most recently modified populated
+/// profile, the same one gallery-dl would read.
+pub fn find_cookie_db(ch: &BrowserChannel, filename: &str) -> Option<CookieDb> {
+    find_cookie_db_in(&profile_roots(ch), ch.per_profile, filename)
+}
+
+/// All channels that actually have a cookie database on this machine.
+pub fn available_channels(filename: &str) -> Vec<(&'static BrowserChannel, CookieDb)> {
+    CHANNELS
+        .iter()
+        .filter_map(|c| find_cookie_db(c, filename).map(|db| (c, db)))
+        .collect()
+}
+
+/// Whether an executable for a channel is on `$PATH`.
+pub fn binary_for(ch: &BrowserChannel) -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        for name in windows_bin_candidates(ch) {
+            if let Ok(p) = which::which(name) {
+                return Some(p);
+            }
+        }
+        // Many Windows browsers are installed under well-known locations but
+        // are not on PATH (Brave, Chrome, Edge, ...). Probe those before
+        // giving up so cookie capture keeps working on a stock Windows install.
+        for dir in windows_install_dirs(ch) {
+            for name in windows_bin_candidates(ch) {
+                let p = dir.join(name);
+                if p.is_file() {
+                    return Some(p);
+                }
+            }
+        }
+    }
+    ch.bins.iter().find_map(|b| which::which(b).ok())
 }

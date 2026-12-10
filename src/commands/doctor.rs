@@ -158,7 +158,7 @@ pub fn collect(verbose: u8) -> (Vec<CheckLine>, bool) {
                 // without noticing they disagreed, which is exactly the state
                 // that reproduced a fixed upstream bug and read as a scrapmf bug.
                 let managed = matches!(source, crate::application::backend::Source::Managed(_));
-                let drifted = managed && v != crate::application::backend::GALLERY_DL_PIN;
+                let drifted = managed && v != crate::application::backend::gallery_dl_pin();
                 out.push(CheckLine {
                     level: if drifted { Level::Warn } else { Level::Success },
                     text: if drifted {
@@ -167,7 +167,7 @@ pub fn collect(verbose: u8) -> (Vec<CheckLine>, bool) {
                             &[
                                 ("v", &v),
                                 ("label", source.label()),
-                                ("pin", crate::application::backend::GALLERY_DL_PIN),
+                                ("pin", &crate::application::backend::gallery_dl_pin()),
                             ],
                         )
                     } else {
@@ -175,7 +175,7 @@ pub fn collect(verbose: u8) -> (Vec<CheckLine>, bool) {
                             let pinned = if managed {
                                 crate::i18n::tf(
                                     "doctor_gallery_dl_pinned",
-                                    &[("pin", crate::application::backend::GALLERY_DL_PIN)],
+                                    &[("pin", &crate::application::backend::gallery_dl_pin())],
                                 )
                             } else {
                                 String::new()
@@ -624,23 +624,42 @@ pub fn collect(verbose: u8) -> (Vec<CheckLine>, bool) {
     (out, ok)
 }
 
-pub fn run(verbose: u8) -> Result<()> {
+pub fn run(verbose: u8, json: bool) -> Result<()> {
     tracing::debug!(verbose = verbose, "doctor start");
-    println!("{}", crate::i18n::t("doctor_title"));
-    println!("─────────────────────────────────────────────");
-
-    let (lines, ok) = collect(verbose);
-    for line in &lines {
-        match line.level {
-            Level::Success => output::print_success(&line.text),
-            Level::Info => output::print_info(&line.text),
-            Level::Warn => output::print_warn(&line.text),
-            Level::Error => output::print_error(&line.text),
-            Level::Help => output::print_help(&line.text),
-        }
+    if !json {
+        println!("{}", crate::i18n::t("doctor_title"));
+        println!("─────────────────────────────────────────────");
     }
 
-    println!("─────────────────────────────────────────────");
+    let (lines, ok) = collect(verbose);
+    if json {
+        let arr: Vec<serde_json::Value> = lines
+            .iter()
+            .map(|l| {
+                serde_json::json!({
+                    "level": format!("{:?}", l.level),
+                    "text": l.text,
+                })
+            })
+            .collect();
+        let obj = serde_json::json!({
+            "ok": ok,
+            "lines": arr,
+        });
+        println!("{}", serde_json::to_string(&obj).unwrap_or_default());
+    } else {
+        for line in &lines {
+            match line.level {
+                Level::Success => output::print_success(&line.text),
+                Level::Info => output::print_info(&line.text),
+                Level::Warn => output::print_warn(&line.text),
+                Level::Error => output::print_error(&line.text),
+                Level::Help => output::print_help(&line.text),
+            }
+        }
+
+        println!("─────────────────────────────────────────────");
+    }
     if ok {
         // "All checks passed" is already the last line from collect
         Ok(())

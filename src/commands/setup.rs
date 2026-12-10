@@ -3,7 +3,7 @@ use std::path::Path;
 
 use anyhow::{Context, Result};
 
-use crate::application::backend::{self, GALLERY_DL_PIN};
+use crate::application::backend;
 use crate::{config, output};
 
 /// `scrapmf setup` — install the bundled pinned gallery-dl.
@@ -22,7 +22,7 @@ pub fn run(yes: bool) -> Result<()> {
     );
     if let backend::Source::Managed(p) = &source {
         let installed = installed_version(p);
-        if installed.as_deref() == Some(GALLERY_DL_PIN) {
+        if installed.as_deref() == Some(&backend::gallery_dl_pin()) {
             output::print_success(&crate::i18n::tf(
                 "setup_bundled_gdl_already_installed",
                 &[("path", &p.display().to_string())],
@@ -41,7 +41,7 @@ pub fn run(yes: bool) -> Result<()> {
         };
         output::print_info(&crate::i18n::tf(
             "setup_installed_gdl_version",
-            &[("installed", &installed_str), ("pin", GALLERY_DL_PIN)],
+            &[("installed", &installed_str), ("pin", &backend::gallery_dl_pin())],
         ));
         output::print_info(&crate::i18n::tf(
             "setup_replacing_managed_copy",
@@ -120,7 +120,7 @@ fn is_termux() -> bool {
 /// binary lands on $PATH, so backend resolution picks it up as
 /// Source::System ("NOT pinned" — the user must resist upgrading it).
 fn install_via_python(yes: bool) {
-    let pin = backend::GALLERY_DL_PIN;
+    let pin = backend::gallery_dl_pin();
     let candidates = detect_installers();
     if candidates.is_empty() {
         print_python_fallback();
@@ -143,7 +143,7 @@ fn install_via_python(yes: bool) {
         "setup_installing_via_python",
         &[
             ("label", label),
-            ("pin", pin),
+            ("pin", &pin),
             ("arch", std::env::consts::ARCH),
         ],
     ));
@@ -254,8 +254,8 @@ fn verify_system_install() {
 }
 
 fn print_python_fallback() {
-    let pin = backend::GALLERY_DL_PIN;
-    if backend::GALLERY_DL_USE_PYTHON_BACKEND || backend::is_dev_pin() {
+    let pin = backend::gallery_dl_pin();
+    if backend::use_python_backend() || backend::is_dev_pin() {
         output::print_note(&crate::i18n::t("setup_no_pip_python_first"));
         println!("  # Termux:");
         println!("  pkg install python git");
@@ -301,7 +301,7 @@ fn install_managed_venv(yes: bool) -> Result<()> {
 
     if venv_gdl.is_file() {
         let installed = installed_version(&venv_gdl);
-        if installed.as_deref() == Some(backend::GALLERY_DL_PIN) {
+        if installed.as_deref() == Some(&backend::gallery_dl_pin()) {
             output::print_success(&crate::i18n::tf(
                 "setup_managed_venv_already_installed",
                 &[("path", &venv_gdl.display().to_string())],
@@ -317,7 +317,7 @@ fn install_managed_venv(yes: bool) -> Result<()> {
                     "installed",
                     &installed.unwrap_or_else(|| "unreadable".to_string()),
                 ),
-                ("pin", backend::GALLERY_DL_PIN),
+                ("pin", &backend::gallery_dl_pin()),
             ],
         ));
     }
@@ -345,11 +345,11 @@ fn install_managed_venv(yes: bool) -> Result<()> {
         anyhow::bail!("{}", crate::i18n::t("setup_failed_create_venv"));
     }
 
-    let pin = backend::GALLERY_DL_PIN;
+    let pin = backend::gallery_dl_pin();
     let spec = format!("gallery-dl=={pin}");
     println!(
         "{}",
-        crate::i18n::tf("setup_installing_into_venv", &[("pin", pin)])
+        crate::i18n::tf("setup_installing_into_venv", &[("pin", &pin)])
     );
     let mut install_args = vec![
         "-m".to_string(),
@@ -377,7 +377,7 @@ fn install_managed_venv(yes: bool) -> Result<()> {
     if venv_gdl.is_file() {
         output::print_success(&crate::i18n::tf(
             "setup_managed_gdl_ready",
-            &[("pin", pin), ("path", &venv_gdl.display().to_string())],
+            &[("pin", &pin), ("path", &venv_gdl.display().to_string())],
         ));
     } else {
         output::print_error(&crate::i18n::t("setup_venv_no_binary"));
@@ -560,9 +560,9 @@ mod tests {
     fn pip_command_string_matches_detected_prefix() {
         for c in detect_installers() {
             let mut cmd = c.argv_prefix.join(" ");
-            cmd.push_str(&format!(" install gallery-dl=={GALLERY_DL_PIN}"));
+            cmd.push_str(&format!(" install gallery-dl=={}", backend::gallery_dl_pin()));
             assert!(cmd.starts_with(c.argv_prefix[0]));
-            assert!(cmd.ends_with(GALLERY_DL_PIN));
+            assert!(cmd.ends_with(&backend::gallery_dl_pin()));
             assert!(!cmd.contains(';'));
         }
     }

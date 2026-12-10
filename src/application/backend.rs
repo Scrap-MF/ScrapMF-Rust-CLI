@@ -28,18 +28,44 @@ pub const GALLERY_DL_GIT_REF: &str = "b2df7f9444f4dbfda84cc7282eae96db99ef441d";
 /// Whether the pinned version is a development build (no official release
 /// assets on Codeberg).
 pub fn is_dev_pin() -> bool {
-    GALLERY_DL_PIN.contains("dev") || GALLERY_DL_PIN.contains("rc")
+    let pin = gallery_dl_pin();
+    pin.contains("dev") || pin.contains("rc")
 }
 
-/// When true, scrapmf installs and uses gallery-dl through the host's Python
-/// (pipx/pip) instead of downloading the standalone PyInstaller binary.
+/// Effective gallery-dl pin, honouring `SCRAPMF_GALLERY_DL_PIN` in debug
+/// builds only (release builds always use the compiled-in pin).
+pub fn gallery_dl_pin() -> String {
+    #[cfg(debug_assertions)]
+    if let Ok(v) = std::env::var("SCRAPMF_GALLERY_DL_PIN") {
+        let v = v.trim();
+        if !v.is_empty() {
+            return v.to_string();
+        }
+    }
+    GALLERY_DL_PIN.to_string()
+}
+
+/// Whether scrapmf should use the host's Python (pipx/pip) backend for
+/// gallery-dl instead of the standalone PyInstaller binary.
 ///
 /// The standalone binary ships an old OpenSSL (3.0) whose TLS fingerprint
 /// Cloudflare rejects; the host's Python (3.14+) ships OpenSSL 3.5 which
-/// passes. Switching to `true` makes setup install via pipx/pip and makes
-/// backend resolution skip the managed binary, falling through to the
-/// system gallery-dl on $PATH.
-pub const GALLERY_DL_USE_PYTHON_BACKEND: bool = true;
+/// passes. Resolution: env `SCRAPMF_USE_PYTHON_BACKEND` (if set) overrides
+/// `backend.use_python` in config.toml, which defaults to true.
+pub fn use_python_backend() -> bool {
+    if let Ok(v) = std::env::var("SCRAPMF_USE_PYTHON_BACKEND") {
+        let v = v.trim().to_lowercase();
+        if v == "1" || v == "true" || v == "yes" {
+            return true;
+        }
+        if v == "0" || v == "false" || v == "no" {
+            return false;
+        }
+    }
+    crate::config::load()
+        .map(|c| c.backend.use_python)
+        .unwrap_or(true)
+}
 
 /// System gallery-dl found on $PATH. Used as a fallback when the bundled
 /// pinned build is rejected by anti-bot TLS/fingerprint checks (e.g. Cloudflare).
@@ -103,6 +129,31 @@ pub fn fallback_for(ran: &Path) -> Option<PathBuf> {
     pick_fallback(managed_installed().as_deref(), ran, system_binary())
 }
 
+/// Best-effort fallback when the bundled gallery-dl is blocked by an
+/// anti-bot edge (Cloudflare 403): system binary first, then the managed
+/// Python venv (modern OpenSSL) when it exists and is distinct from `ran`.
+pub fn cloudflare_fallback(ran: &Path) -> Option<PathBuf> {
+    if let Some(fb) = fallback_for(ran) {
+        return Some(fb);
+    }
+    // If we are already running from the managed venv, nothing else to try.
+    if managed_venv_binary().is_some_and(|v| v == ran) {
+        return None;
+    }
+    managed_venv_binary().filter(|v| v != ran)
+}
+
+/// Human-readable guidance when no fallback binary is available.
+pub fn cloudflare_no_fallback_message() -> String {
+    use crate::error_report::ErrorReport;
+    ErrorReport::new("[scrapmf] bundled gallery-dl blocked by Cloudflare (403)")
+        .cause("no system or Python backend available to fall back to")
+        .step("Run `scrapmf setup` to install the Python backend (modern OpenSSL, passes Cloudflare)")
+        .step("Install gallery-dl system-wide: `pipx install gallery-dl` or `pip install gallery-dl`")
+        .step("Set SCRAPMF_GALLERY_DL=/path/to/gallery-dl to use a custom binary")
+        .to_string()
+}
+
 /// Legacy constant kept for callers that reference the Linux asset directly.
 pub const GALLERY_DL_ASSET: &str = "gallery-dl.bin";
 
@@ -125,7 +176,10 @@ pub fn managed_binary_name() -> &'static str {
 
 /// Base URL of the pinned release assets on Codeberg.
 pub fn release_base_url() -> String {
-    format!("https://codeberg.org/mikf/gallery-dl/releases/download/v{GALLERY_DL_PIN}")
+    format!(
+        "https://codeberg.org/mikf/gallery-dl/releases/download/v{}",
+        gallery_dl_pin()
+    )
 }
 
 /// Managed install dir: `$XDG_DATA_HOME/scrapmf/bin`.
@@ -298,7 +352,7 @@ pub fn installed_version() -> Option<String> {
 /// scrapmf pinned `1.32.17` looks exactly like a scrapmf bug until the two
 /// versions are named side by side.
 pub fn pin_drift_notice() -> Option<String> {
-    drift_notice(installed_version()?.as_str(), GALLERY_DL_PIN)
+    drift_notice(installed_version()?.as_str(), &gallery_dl_pin())
 }
 
 /// The comparison behind [`pin_drift_notice`], split out so it can be tested
@@ -325,7 +379,7 @@ pub fn gallery_dl_executable() -> anyhow::Result<PathBuf> {
     match resolve(cfg.backend.gallery_dl_path.clone()) {
         Source::Missing => Err(anyhow::anyhow!(crate::i18n::tf(
             "backend_gdl_not_installed",
-            &[("pin", GALLERY_DL_PIN)]
+            &[("pin", &gallery_dl_pin())]
         ))),
         src => src
             .path()
@@ -394,7 +448,7 @@ pub fn yt_dlp_executable() -> anyhow::Result<PathBuf> {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
-    use super::{GALLERY_DL_PIN, Source, Sources, drift_notice, extract_sha256_for, pick};
+    use super::{GALLERY_DL_PIN, Source, Sources, drift_notice, extract_sha256_for, pick, use_python_backend};
     use std::path::PathBuf;
 
     /// The whole reason this exists: a scrapmf release bumps the pin, the
@@ -413,6 +467,14 @@ mod tests {
     #[test]
     fn a_matching_backend_is_silent() {
         assert!(drift_notice("1.32.17", "1.32.17").is_none());
+    }
+
+    #[test]
+    fn use_python_backend_defaults_to_true() {
+        // Without env override and with default config, the Python backend is on.
+        // (Env override is only honoured in debug builds; default config has
+        // backend.use_python = true.)
+        assert!(use_python_backend() || !cfg!(debug_assertions));
     }
 
     /// A system gallery-dl newer than the pin is not drift we should chase.

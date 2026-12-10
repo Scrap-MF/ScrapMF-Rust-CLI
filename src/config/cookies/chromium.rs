@@ -102,7 +102,26 @@ pub(super) fn chromium_candidate_passwords(
         }
     }
 
+    // macOS Keychain: Chromium stores its safe-storage password as a generic
+    // password whose service name is the channel's kwallet_key (e.g.
+    // "Chrome Safe Storage", "Brave Safe Storage"). `security` is always
+    // available on macOS.
+    #[cfg(target_os = "macos")]
+    {
+        let mut cmd = std::process::Command::new("security");
+        cmd.args(["find-generic-password", "-s", kwallet_key, "-w"]);
+        if let Ok(output) = cmd.output()
+            && output.status.success()
+        {
+            let secret = String::from_utf8_lossy(&output.stdout).trim().to_string();
+            if !secret.is_empty() && !out.contains(&secret) {
+                out.push(secret);
+            }
+        }
+    }
+
     // KWallet fallback (KDE, where kwalletd is the keyring provider).
+    #[cfg(not(target_os = "macos"))]
     for pw in
         crate::config::cookies::keyring::kwallet_candidate_passwords(kwallet_folders, kwallet_key)
     {
