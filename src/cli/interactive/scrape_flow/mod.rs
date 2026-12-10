@@ -8,15 +8,26 @@ use inquire::Text;
 use crate::application::layout::flatten_for_quick;
 #[cfg(test)]
 pub(super) use crate::application::layout::{apply_quick_override, flatten_quick_dirs};
-use crate::application::scraper::{ScrapeRequest, validate_url};
+use crate::application::scraper::validate_url;
 use crate::config;
 mod cookie_flow;
+mod direct_urls;
 mod preview;
 mod report;
-use cookie_flow::{apply_cookie_file_to_site, distinct_sites, prompt_cookie_override};
+use cookie_flow::prompt_cookie_override;
+#[cfg(test)]
+use cookie_flow::{apply_cookie_file_to_site, distinct_sites};
 #[cfg(test)]
 use cookie_flow::{describe_cookie_source, should_ask_cookies};
 pub(super) use preview::preview_and_execute;
+pub(super) fn prompt_scrape_direct_urls() {
+    direct_urls::prompt_scrape_direct_urls();
+}
+#[cfg(test)]
+pub(super) fn direct_url_jobs(urls: &[String], cfg: &config::Config) -> Vec<ScrapeJob> {
+    direct_urls::direct_url_jobs(urls, cfg)
+}
+
 use report::{format_job_outcome, integrity_report_lines, report_job_outcome};
 
 use super::content::{ContentKind, build_tagged_urls, prompt_content_kinds};
@@ -353,155 +364,6 @@ pub(super) fn auto_match_site_key(
 /// reliable route. Every TikTok change in 1.32.9..1.32.17 randomizes headers
 /// to dodge 403s, or is cosmetic (`isinstance()` -> `__class__ is`,
 /// `binascii` -> `util.b64decode`); none moves a semantic 10222.
-pub(super) fn prompt_scrape_direct_urls() {
-    // Re-ask with the previous text pre-filled: one bad URL in a batch should
-    // mean fixing that one, not starting over.
-    let mut previous = String::new();
-    'urls: loop {
-        let (urls, _errors) = loop {
-            let raw = match crate::cli::interactive::menu::input_text_back(
-                &crate::i18n::t("download_content_urls"),
-                "Paste URL(s) — separate with spaces or commas:",
-                "https://www.tiktok.com/@user/video/123 https://www.instagram.com/reel/xyz/",
-                "each URL is matched against your sites/*.toml patterns",
-                &previous,
-            ) {
-                Step::Value(v) => v,
-                // First question of this flow: Esc leaves.
-                Step::Back | Step::Cancel => {
-                    println!("{}", crate::i18n::t("canceled"));
-                    return;
-                }
-            };
-            let (urls, errors) = parse_pasted_urls(&raw);
-            for e in &errors {
-                println!("⚠ skipped invalid URL — {e}");
-            }
-            // Keep the text even on success: coming back from the cookie question
-            // or the preview re-fills the box instead of losing the batch.
-            previous = raw;
-            if urls.is_empty() {
-                println!("{}", crate::i18n::t("no_valid_urls_esc_cancel"));
-                continue;
-            }
-            break (urls, errors);
-        };
-
-        let cfg = config::load().unwrap_or_default();
-
-        loop {
-            // Rebuilt every pass: `preview_and_execute` consumes the batch, so a
-            // new cookie choice has to start from the URLs again.
-            let mut jobs = direct_url_jobs(&urls, &cfg);
-
-            // Per-run cookie override (named profile instead of site defaults).
-            // The sites are derived from the resolved jobs, not guessed, so the
-            // profile filter actually has domains to work with.
-            let job_sites = distinct_sites(&jobs);
-            let pick = match prompt_cookie_override(&job_sites) {
-                Step::Value(p) => p,
-                // Esc on cookies returns to the URL box, still holding the text.
-                Step::Back => continue 'urls,
-                Step::Cancel => return,
-            };
-            if let Some(ref file) = pick.file {
-                apply_cookie_file_to_site(&mut jobs, file, &job_sites);
-            }
-
-            match preview_and_execute(jobs, &cfg) {
-                Step::Value(()) | Step::Cancel => return,
-                Step::Back => {
-                    // Go back to the cookie question only if it was actually
-                    // shown. Without stored profiles it never was, so aiming
-                    // at it here would land on this same preview forever.
-                    if !pick.asked {
-                        continue 'urls;
-                    }
-                }
-            }
-        }
-    }
-}
-
-/// One job per pasted URL, auto-matched against sites/*.toml.
-fn direct_url_jobs(urls: &[String], cfg: &config::Config) -> Vec<ScrapeJob> {
-    let mut jobs = Vec::new();
-    for url in urls {
-        let label = url
-            .trim_end_matches('/')
-            .rsplit('/')
-            .find(|seg| !seg.is_empty())
-            .unwrap_or(url)
-            .to_string();
-
-        // Auto-match site config by pattern; URLs from unconfigured sites
-        // still scrape with general defaults (gallery-dl supports hundreds
-        // of extractors natively — inherits the old "(no site)" behavior).
-        if let Some((site_key, site)) = auto_match_site_key(cfg, url) {
-            let output = Some(match &site.output_dir {
-                Some(o) => crate::config::expand_output_dir(o),
-                None => crate::config::expand_output_dir(&cfg.general.output_dir),
-            });
-            let req = ScrapeRequest {
-                url: url.clone(),
-                output,
-                preset: Some(site_key.clone()),
-                extra_args: site.extra_args.clone(),
-                cookies_from_browser: site.cookies_from_browser.clone(),
-                cookies_file: site.cookies.clone(),
-                archive: site.archive.clone(),
-                rate_limit: site.rate_limit.clone(),
-                extractor_options: site.extractor.clone(),
-                filename_template: site.filename_template.clone(),
-                directory_template: site.directory_template.clone(),
-                extra_urls: Vec::new(),
-                profile_name: None,
-                extra_extractor_opts: Vec::new(),
-
-                ..Default::default()
-            };
-            jobs.push((
-                req,
-                site_key.clone(),
-                format!("{site_key}:{label}"),
-                "direct link".to_string(),
-            ));
-        } else {
-            println!(
-                "{}",
-                crate::i18n::tf("no_site_match_using_general", &[("url", url)])
-            );
-            jobs.push((
-                ScrapeRequest {
-                    url: url.clone(),
-                    output: Some(crate::config::expand_output_dir(&cfg.general.output_dir)),
-                    preset: None,
-                    extra_args: vec![],
-                    cookies_from_browser: None,
-                    cookies_file: None,
-                    archive: None,
-                    rate_limit: None,
-                    extractor_options: Default::default(),
-                    filename_template: None,
-                    directory_template: None,
-                    extra_urls: Vec::new(),
-                    profile_name: None,
-                    extra_extractor_opts: Vec::new(),
-
-                    ..Default::default()
-                },
-                "general".to_string(),
-                format!("general:{label}"),
-                "direct link".to_string(),
-            ));
-        }
-    }
-    jobs
-}
-
-/// Stems of sites/*.toml files + registry entries, sorted. Registry is the
-/// single source of truth — adding a site = one `SiteSpec` entry.
-/// Shared by quick scrape and profiles.
 pub(super) fn site_options_with_fallbacks(fallbacks: &[&str]) -> Vec<String> {
     let mut opts: Vec<String> = Vec::new();
     if let Some(dir) = crate::config::sites_dir()
