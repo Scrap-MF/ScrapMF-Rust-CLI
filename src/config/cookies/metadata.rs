@@ -1,5 +1,3 @@
-use std::path::PathBuf;
-
 use super::{AUTO_PROFILE_PREFIX, load_profile, now_secs, parse_netscape};
 
 pub fn domains_for_site(site_key: &str) -> &'static [&'static str] {

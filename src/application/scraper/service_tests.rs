@@ -3,8 +3,7 @@ use super::{
     validate_extra_args, validate_output_path, validate_url,
 };
 use crate::application::scraper::diagnostics::{
-    FailureKind, classify_failure, is_challenge_exhausted_line, is_cookie_noise,
-    is_instagram_posts_pass, sub_url_label,
+    FailureKind, classify_failure, is_instagram_posts_pass, sub_url_label,
 };
 use std::io::Write;
 

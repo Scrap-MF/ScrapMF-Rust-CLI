@@ -4,7 +4,6 @@ use super::diagnostics::{
 };
 use super::models::ScrapeRequest;
 use super::service::apply_sub_url_overrides;
-use crate::error::ScrapmfError;
 use crate::ports::Extractor as Provider;
 
 pub(super) fn run_one_sub_scrape(

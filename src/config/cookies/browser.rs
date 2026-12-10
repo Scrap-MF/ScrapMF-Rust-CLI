@@ -10,11 +10,11 @@
 //! `capture_chromium` tries every candidate key against the first encrypted
 //! cookie and keeps whichever validates.
 
-use super::metadata::{domains_for_site, parse_source_metadata, source_metadata_line};
+use super::metadata::{domains_for_site, parse_source_metadata};
 #[cfg(test)]
 use super::profiles::{delete_profile_at, sanitize_name};
 use super::{
-    AUTO_PROFILE_PREFIX, StoredCookie, load_profile, parse_netscape, profile_path, save_profile,
+    AUTO_PROFILE_PREFIX, StoredCookie, parse_netscape, profile_path, save_profile,
     to_netscape_with_source,
 };
 #[cfg(test)]

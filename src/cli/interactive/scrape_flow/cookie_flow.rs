@@ -1,8 +1,5 @@
-use std::path::PathBuf;
-
 use crate::application::planner::ScrapeJob;
 use crate::application::scraper::ScrapeRequest;
-use crate::config;
 
 use super::CookiePick;
 use super::Step;

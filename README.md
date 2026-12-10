@@ -2,7 +2,7 @@
 
 > A friendly front-end for archiving your own galleries. `scrapmf` does not
 > reimplement downloading — it securely drives a bundled, version-pinned
-> [gallery-dl](https://github.com/mikf/gallery-dl).
+> [gallery-dl](https://codeberg.org/mikf/gallery-dl).
 
 [![Rust](https://img.shields.io/badge/rust-1.88%2B-orange)](https://www.rust-lang.org)
 [![License](https://img.shields.io/badge/license-GPL--3.0-blue)](LICENSE)

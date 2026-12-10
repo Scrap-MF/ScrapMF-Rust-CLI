@@ -2,8 +2,7 @@
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
-    use crate::config::cookies::metadata::{auto_profile_name, capture_predates_browser, domains_for_site, instagram_account_for_channel, instagram_account_hint_file, parse_source_metadata, source_metadata_line};
-    use crate::config::cookies::profile_summary;
+    use crate::config::cookies::metadata::{domains_for_site, parse_source_metadata, source_metadata_line};
 
     const SAMPLE: &str = "# Netscape HTTP Cookie File\n\
 .instagram.com\tTRUE\t/\tTRUE\t4102444800\tsessionid\tabc123\n\

@@ -1,7 +1,6 @@
 //! Scrape orchestration and backend execution.
 use super::diagnostics::{
-    FailureKind, MAX_RATE_LIMIT_RETRIES, classify_failure, is_challenge_exhausted_line,
-    is_cookie_noise, is_edge_block, is_instagram_posts_pass, is_threads_url,
+    FailureKind, MAX_RATE_LIMIT_RETRIES, classify_failure, is_instagram_posts_pass, is_threads_url,
     rate_limit_backoff_secs, sub_url_label,
 };
 use super::finalization;
@@ -9,7 +8,6 @@ use super::models::{ScrapeOutcome, ScrapeRequest};
 use super::session_diagnostics::{is_not_found, session_hint};
 use super::validation::{validate_extra_args, validate_url};
 use crate::error::ScrapmfError;
-use crate::ports::Extractor as Provider;
 
 /// System directory trees that must never be used as scrape output.
 /// Matched as component-prefixes, so `/etc` also rejects `/etc/anything`.

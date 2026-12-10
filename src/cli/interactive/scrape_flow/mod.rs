@@ -14,8 +14,8 @@ mod cookie_flow;
 mod preview;
 mod report;
 use cookie_flow::{
-    apply_cookie_file_to_site, apply_cookie_file_where, describe_cookie_source, distinct_sites,
-    prompt_cookie_override, should_ask_cookies,
+    apply_cookie_file_to_site, describe_cookie_source, distinct_sites, prompt_cookie_override,
+    should_ask_cookies,
 };
 pub(super) use preview::preview_and_execute;
 use report::{format_job_outcome, integrity_report_lines, report_job_outcome};
