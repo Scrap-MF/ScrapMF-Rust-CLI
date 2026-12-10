@@ -16,8 +16,8 @@ pub use diagnostics::{
 };
 pub use models::{OutcomeStatus, ScrapeOutcome, ScrapeRequest};
 pub use routing::provider_for_url;
-pub use service::{
-    ScrapeHooks, scrape, scrape_with_hooks, scrapmf_root, validate_cookies_browser,
-    validate_cookies_file, validate_output_path,
+pub use service::{ScrapeHooks, scrape, scrape_with_hooks, scrapmf_root};
+pub use validation::{
+    validate_cookies_browser, validate_cookies_file, validate_extra_args, validate_output_path,
+    validate_url,
 };
-pub use validation::{validate_extra_args, validate_url};
