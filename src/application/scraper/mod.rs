@@ -5,6 +5,7 @@ mod models;
 mod routing;
 mod runner;
 mod service;
+mod service_helpers;
 mod session;
 mod session_diagnostics;
 mod validation;
