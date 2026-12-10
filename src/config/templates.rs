@@ -1022,6 +1022,7 @@ mod task_file_tests {
                 ..Default::default()
             },
             kinds: kinds.iter().map(|k| k.to_string()).collect(),
+            session: None,
         }
     }
 

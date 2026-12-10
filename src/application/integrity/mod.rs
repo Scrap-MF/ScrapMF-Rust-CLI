@@ -6,8 +6,11 @@
 //! - MP4-family files missing the `moov` atom (truncated/unplayable video —
 //!   exactly what happens when a CDN connection dies near the end)
 
+// The facade preserves the public integrity API.
 use std::io::{Read, Seek};
 use std::path::{Path, PathBuf};
+mod scanner;
+pub use scanner::{scan_partials, verify_run};
 
 /// What kind of integrity problem a file has (if any).
 ///
@@ -369,69 +372,6 @@ fn contains_moov(path: &Path) -> MoovScan {
             tail_len = (tail_len + n).min(3);
         }
     }
-}
-
-/// Recursively find `*.part` leftovers under `dir` (interrupted downloads).
-/// Cheap walk used in addition to the per-file checks above; catches files
-/// gallery-dl never finished even if they were not reported this run.
-pub fn scan_partials(dir: &Path) -> Vec<PathBuf> {
-    let mut found = Vec::new();
-    let mut stack = vec![dir.to_path_buf()];
-    while let Some(d) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&d) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let p = entry.path();
-            if p.is_dir() {
-                stack.push(p);
-            } else if p.extension().is_some_and(|e| e == "part") {
-                found.push(p);
-            }
-        }
-    }
-    found.sort();
-    found
-}
-
-/// Full post-scrape report: checks every path gallery-dl reported as
-/// downloaded this run, plus an orphaned `.part` sweep of the output dir.
-///
-/// Lines starting with `#` (gallery-dl's "skipped/already have" marker) are
-/// ignored so pre-existing files are never re-read needlessly.
-///
-/// Returns `(checked, issues)`. The issue is returned rather than its
-/// description string so callers can group by [`IntegrityIssue::remedy`] and
-/// give each group the advice that actually applies.
-pub fn verify_run(
-    reported_paths: &[String],
-    output_dir: Option<&Path>,
-) -> (usize, Vec<(PathBuf, IntegrityIssue)>) {
-    let mut issues: Vec<(PathBuf, IntegrityIssue)> = Vec::new();
-    let mut checked = 0usize;
-
-    for line in reported_paths {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        let path = Path::new(line);
-        checked += 1;
-        if let Some(issue) = check_file(path) {
-            issues.push((path.to_path_buf(), issue));
-        }
-    }
-
-    if let Some(dir) = output_dir {
-        for part in scan_partials(dir) {
-            if !issues.iter().any(|(p, _)| *p == part) {
-                issues.push((part, IntegrityIssue::PartialFile));
-            }
-        }
-    }
-    // By path only: the issue is diagnostic data, not part of the ordering.
-    issues.sort_by(|a, b| a.0.cmp(&b.0));
-    (checked, issues)
 }
 
 /// One file flagged during the post-run check, with the reason.

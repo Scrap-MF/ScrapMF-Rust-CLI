@@ -547,10 +547,12 @@ fn create_profile_wizard() {
     // Labels carry ANSI; map back to clean keys via brand_site_label output.
     let mut sites: Vec<String> = Vec::new();
     for picked in &picked_raw {
+        if *picked == crate::i18n::t("all_networks") {
+            sites.extend(networks.iter().map(|site| (*site).to_string()));
+            continue;
+        }
         for net in &networks {
-            if super::theme::brand_site_label(net) == *picked
-                || *picked == crate::i18n::t("all_networks")
-            {
+            if super::theme::brand_site_label(net) == *picked {
                 sites.push((*net).to_string());
                 break;
             }

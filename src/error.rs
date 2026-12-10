@@ -46,10 +46,27 @@ pub enum ScrapmfError {
     Aborted,
 }
 
+/// Control flow must not depend on rendered/translated error messages.
+pub fn is_aborted(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        matches!(
+            cause.downcast_ref::<ScrapmfError>(),
+            Some(ScrapmfError::Aborted)
+        )
+    })
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::ScrapmfError;
+
+    #[test]
+    fn cancellation_survives_context_without_rendering_messages() {
+        let error = anyhow::Error::new(ScrapmfError::Aborted).context("batch");
+        assert!(super::is_aborted(&error));
+        assert!(!super::is_aborted(&anyhow::anyhow!("aborted by user")));
+    }
 
     #[test]
     fn backend_not_found_display_contains_help() {

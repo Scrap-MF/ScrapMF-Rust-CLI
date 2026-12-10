@@ -154,8 +154,10 @@ fn timestamp_compact() -> String {
 pub fn status_line(outcome: &anyhow::Result<crate::application::scraper::ScrapeOutcome>) -> String {
     match outcome {
         Ok(o) => format!(
-            "done — {} sub-extractor(s), {} skipped, {} challenge-lost",
+            "{:?} — {} sub-extractor(s), {} failed, {} skipped, {} challenge-lost",
+            o.status(),
             o.success_count,
+            o.failed.len(),
             o.skipped.len(),
             o.challenge_failures
         ),

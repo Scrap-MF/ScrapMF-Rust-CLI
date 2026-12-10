@@ -18,7 +18,7 @@ impl Provider for Tikstractormf {
     }
 
     fn is_available(&self) -> bool {
-        crate::plugins::tiktok_enabled()
+        crate::plugins::tiktok_enabled() && Self::binary().is_ok()
     }
 
     fn version(&self) -> anyhow::Result<String> {
@@ -57,7 +57,7 @@ impl Provider for Tikstractormf {
             args.push(OsString::from("--only-stories"));
         }
 
-        if req.archive.is_some() {
+        if req.archive.is_some() && !req.no_archive {
             args.push(OsString::from("--archive"));
         }
 

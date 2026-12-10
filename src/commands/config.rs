@@ -76,6 +76,7 @@ fn edit() -> Result<()> {
     // Validate after edit
     let s = std::fs::read_to_string(&path).context("read after edit")?;
     toml::from_str::<config::Config>(&s).context("config parse error after edit")?;
+    config::clear_cache();
     println!("{}", crate::i18n::t("config_saved"));
     Ok(())
 }

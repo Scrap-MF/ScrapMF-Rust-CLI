@@ -66,6 +66,7 @@ pub(crate) fn write_config_file(path: &Path, content: &str) -> anyhow::Result<()
         use std::os::unix::fs::PermissionsExt;
         let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
     }
+    super::clear_cache();
     Ok(())
 }
 

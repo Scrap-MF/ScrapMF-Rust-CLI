@@ -3,6 +3,13 @@ use std::sync::OnceLock;
 
 static EN: OnceLock<HashMap<String, String>> = OnceLock::new();
 static ES: OnceLock<HashMap<String, String>> = OnceLock::new();
+static LANGUAGE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+pub(crate) fn clear_language_cache() {
+    if let Ok(mut language) = LANGUAGE.lock() {
+        *language = None;
+    }
+}
 
 fn load_all(parts: &[&str]) -> HashMap<String, String> {
     let mut map = HashMap::new();
@@ -42,7 +49,26 @@ fn es() -> &'static HashMap<String, String> {
 /// Translate a key using the configured language, falling back to English,
 /// then to the key itself.
 pub fn t(key: &str) -> String {
-    let lang = crate::config::load().unwrap_or_default().general.language;
+    // Translation must never re-enter config loading/validation/migrations.
+    // Read only the language preference; malformed config falls back to English.
+    let cached = LANGUAGE.lock().ok().and_then(|value| value.clone());
+    let lang = cached.unwrap_or_else(|| {
+        let lang = crate::config::config_path()
+            .and_then(|path| std::fs::read_to_string(path).ok())
+            .and_then(|raw| toml::from_str::<toml::Value>(&raw).ok())
+            .and_then(|value| {
+                value
+                    .get("general")?
+                    .get("language")?
+                    .as_str()
+                    .map(str::to_owned)
+            })
+            .unwrap_or_else(|| "en".to_string());
+        if let Ok(mut cached) = LANGUAGE.lock() {
+            *cached = Some(lang.clone());
+        }
+        lang
+    });
     let map = if lang == "es" { es() } else { en() };
     map.get(key)
         .cloned()

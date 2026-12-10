@@ -173,7 +173,12 @@ pub(crate) struct TerminalGuard;
 impl TerminalGuard {
     pub(crate) fn enter() -> std::io::Result<Self> {
         crossterm::terminal::enable_raw_mode()?;
-        crossterm::execute!(std::io::stdout(), crossterm::terminal::EnterAlternateScreen)?;
+        if let Err(error) =
+            crossterm::execute!(std::io::stdout(), crossterm::terminal::EnterAlternateScreen)
+        {
+            let _ = crossterm::terminal::disable_raw_mode();
+            return Err(error);
+        }
         Ok(Self)
     }
 }
@@ -370,7 +375,16 @@ where
     let render_finished = finished.clone();
     let render_exit = exit_req.clone();
     let render_abort = abort.clone();
+    // Always notify the worker if rendering/keyboard handling ends unexpectedly.
+    struct RenderExit(Arc<AtomicBool>, Arc<AtomicBool>);
+    impl Drop for RenderExit {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Relaxed);
+            self.1.store(true, Ordering::Relaxed);
+        }
+    }
     let handle = std::thread::spawn(move || {
+        let _exit = RenderExit(render_exit.clone(), render_abort.clone());
         let backend = ratatui::backend::CrosstermBackend::new(std::io::stdout());
         let mut terminal = match ratatui::Terminal::new(backend) {
             Ok(t) => t,

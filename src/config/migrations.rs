@@ -664,98 +664,47 @@ pub fn migrate_inline_config_to_files() -> anyhow::Result<usize> {
     let Some(cfg_path) = super::config_path() else {
         return Ok(0);
     };
+    migrate_inline_at(&cfg_path)
+}
+
+/// Export all entries before rewriting the source. A failed/conflicting export
+/// leaves the original byte-for-byte intact; successful exports are safe to retry.
+fn migrate_inline_at(cfg_path: &Path) -> anyhow::Result<usize> {
     if !cfg_path.is_file() {
         return Ok(0);
     }
-    let raw = match std::fs::read_to_string(&cfg_path) {
-        Ok(s) => s,
-        Err(_) => return Ok(0),
-    };
+    let raw = std::fs::read_to_string(cfg_path)?;
     // Fast path: no inline tables present
     if !raw.contains("[sites.") && !raw.contains("[presets.") && !raw.contains("[profiles.") {
         return Ok(0);
     }
-    let cfg: super::Config = match toml::from_str(&raw) {
-        Ok(c) => c,
-        Err(e) => {
-            tracing::warn!(path = %cfg_path.display(), error = %e, "inline config unparseable — skipping inline→files migration");
-            return Ok(0);
-        }
-    };
-    if cfg.sites.is_empty() && cfg.presets.is_empty() && cfg.profiles.is_empty() {
-        return Ok(0);
-    }
+    let mut document: toml::Value = toml::from_str(&raw)?;
+    let base = cfg_path.parent().context("config has no parent")?;
     let mut migrated = 0usize;
-
-    // Sites → sites/*.toml
-    if !cfg.sites.is_empty()
-        && let Some(dir) = super::sites_dir()
-    {
-        let _ = std::fs::create_dir_all(&dir);
-        for (name, site) in &cfg.sites {
-            let dest = dir.join(format!("{name}.toml"));
-            if dest.exists() {
-                continue;
-            }
-            let body = match toml::to_string_pretty(site) {
-                Ok(b) => b,
-                Err(e) => {
-                    tracing::warn!(name = %name, error = %e, "could not serialize site for migration");
-                    continue;
-                }
-            };
-            let header = format!(
-                "# scrapmf — site config — migrated from config.toml\n# File: ~/.config/scrapmf/sites/{name}.toml (0o600, dir 0o700)\n\n"
+    for group in ["sites", "presets", "profiles"] {
+        let Some(entries) = document.get(group).and_then(toml::Value::as_table) else {
+            continue;
+        };
+        let dir = base.join(group);
+        std::fs::create_dir_all(&dir)?;
+        super::fs::restrict_perms(&dir, true);
+        for (name, value) in entries {
+            anyhow::ensure!(
+                !name.is_empty()
+                    && name != "."
+                    && name != ".."
+                    && !name.contains(['/', '\\', '\0']),
+                "unsafe inline configuration name"
             );
-            let content = format!("{header}{body}\n");
-            if super::fs::write_config_file(&dest, &content).is_ok() {
-                // Ensure dir perms
-                super::fs::restrict_perms(&dir, true);
-                migrated += 1;
-                tracing::info!(path = %dest.display(), "migrated inline site to separate file");
-            }
-        }
-    }
-    // Presets → presets/*.toml (legacy, but conserve)
-    if !cfg.presets.is_empty()
-        && let Some(dir) = super::presets_dir()
-    {
-        let _ = std::fs::create_dir_all(&dir);
-        for (name, preset) in &cfg.presets {
             let dest = dir.join(format!("{name}.toml"));
             if dest.exists() {
-                continue;
+                let existing: toml::Value = toml::from_str(&std::fs::read_to_string(&dest)?)?;
+                anyhow::ensure!(existing == *value, "conflicting export: {}", dest.display());
+            } else {
+                let body = toml::to_string_pretty(value)?;
+                super::fs::write_config_file(&dest, &body)?;
             }
-            if let Ok(body) = toml::to_string_pretty(preset) {
-                let header = format!(
-                    "# scrapmf — preset — migrated from config.toml\n# File: ~/.config/scrapmf/presets/{name}.toml\n\n"
-                );
-                let content = format!("{header}{body}\n");
-                if super::fs::write_config_file(&dest, &content).is_ok() {
-                    migrated += 1;
-                }
-            }
-        }
-    }
-    // Profiles → profiles/*.toml
-    if !cfg.profiles.is_empty()
-        && let Some(dir) = super::profiles_dir()
-    {
-        let _ = std::fs::create_dir_all(&dir);
-        for (name, profile) in &cfg.profiles {
-            let dest = dir.join(format!("{name}.toml"));
-            if dest.exists() {
-                continue;
-            }
-            if let Ok(body) = toml::to_string_pretty(profile) {
-                let header = format!(
-                    "# scrapmf — profile — migrated from config.toml\n# File: ~/.config/scrapmf/profiles/{name}.toml\n\n"
-                );
-                let content = format!("{header}{body}\n");
-                if super::fs::write_config_file(&dest, &content).is_ok() {
-                    migrated += 1;
-                }
-            }
+            migrated += 1;
         }
     }
 
@@ -763,27 +712,54 @@ pub fn migrate_inline_config_to_files() -> anyhow::Result<usize> {
         return Ok(0);
     }
 
-    // Rewrite config.toml with only general + backend (sites/presets/profiles are now skip_serializing)
-    let cleaned = super::Config {
-        general: cfg.general.clone(),
-        backend: cfg.backend.clone(),
-        ..Default::default()
-    };
-    let body = toml::to_string_pretty(&cleaned).context("serialize cleaned config")?;
-    let header = r#"# scrapmf — main config
-# XDG: ~/.config/scrapmf/config.toml (0o600, dir 0o700)
-# This file is the global defaults. Site and profile files override it.
-#
-# [general]
-#   output_dir = "~/scrapmf"                    # base output dir (HOME/scrapmf; CLI --output overrides; tilde ~/ expanded)
-#   archive = true                              # download archive (dedup per-account)
-# See: sites/*.toml for per-site options
-
-"#;
-    let content = format!("{header}{body}");
-    super::fs::write_config_file(&cfg_path, &content)?;
+    // Keep an owner-only recovery copy, including comments and unknown fields.
+    let backup = cfg_path.with_extension("toml.pre-layered.bak");
+    if !backup.exists() {
+        super::fs::write_config_file(&backup, &raw)?;
+    }
+    let table = document.as_table_mut().context("expected config table")?;
+    for group in ["sites", "presets", "profiles"] {
+        table.remove(group);
+    }
+    let content = toml::to_string_pretty(&document)?;
+    super::fs::write_config_file(cfg_path, &content)?;
     tracing::info!(migrated, path = %cfg_path.display(), "migrated inline config to separate files and cleaned config.toml");
     Ok(migrated)
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used)]
+mod inline_safety_tests {
+    use super::migrate_inline_at;
+
+    #[test]
+    fn partial_export_keeps_original_and_can_be_retried() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("config.toml");
+        let raw = "[sites.a]\nsite = 'a'\n[profiles.person]\ndisplay_name = 'person'\n";
+        std::fs::write(&path, raw).expect("write");
+        std::fs::write(dir.path().join("profiles"), "blocks directory creation").expect("block");
+        assert!(migrate_inline_at(&path).is_err());
+        assert_eq!(std::fs::read_to_string(&path).expect("read"), raw);
+        std::fs::remove_file(dir.path().join("profiles")).expect("unblock");
+        assert_eq!(migrate_inline_at(&path).expect("retry"), 2);
+        assert_eq!(
+            std::fs::read_to_string(path.with_extension("toml.pre-layered.bak")).expect("backup"),
+            raw
+        );
+    }
+
+    #[test]
+    fn conflicting_export_never_erases_the_source() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("config.toml");
+        let raw = "[sites.a]\nsite = 'original'\n";
+        std::fs::write(&path, raw).expect("write");
+        std::fs::create_dir(dir.path().join("sites")).expect("mkdir");
+        std::fs::write(dir.path().join("sites/a.toml"), "site = 'different'\n").expect("write");
+        assert!(migrate_inline_at(&path).is_err());
+        assert_eq!(std::fs::read_to_string(&path).expect("read"), raw);
+    }
 }
 
 /// One-time content migration: user site/profile TOMLs written before the

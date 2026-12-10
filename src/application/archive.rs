@@ -118,13 +118,25 @@ pub fn append_entries(
             let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
         }
     }
+    // Lock a separate file so all writers observe the latest canonical keys.
+    // Per-run SQLite caches are independent; only this short merge is serialized.
+    let lock_path = path.with_extension("jsonl.lock");
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(lock_path)?;
+    fs2::FileExt::lock_exclusive(&lock)?;
+    let mut known = load_keys(path)?;
+    known.extend(existing.iter().cloned());
     // Deduplicate the incoming keys first: the provider can emit the same key
     // more than once in a single run, and the archive must not grow with
     // redundant rows.
     let mut seen = std::collections::HashSet::new();
     let fresh: Vec<String> = keys
         .into_iter()
-        .filter(|k| !existing.contains(k))
+        .filter(|k| !known.contains(k))
         .filter(|k| seen.insert(k.clone()))
         .collect();
     if fresh.is_empty() {
@@ -215,6 +227,27 @@ pub fn drain_cache(path: &Path) -> anyhow::Result<HashSet<String>> {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn concurrent_merges_do_not_duplicate_or_lose_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("account.jsonl");
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                let path = &path;
+                scope.spawn(move || {
+                    append_entries(
+                        path,
+                        &HashSet::new(),
+                        ["instagram 1".into(), "instagram 2".into()],
+                    )
+                    .unwrap();
+                });
+            }
+        });
+        assert_eq!(std::fs::read_to_string(&path).unwrap().lines().count(), 2);
+        assert_eq!(load_keys(&path).unwrap().len(), 2);
+    }
 
     fn tmpfile(name: &str) -> PathBuf {
         let d = tempfile::tempdir().unwrap();

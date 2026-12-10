@@ -43,17 +43,19 @@ pbkdf2 = "0.13.0"
 memchr = "2"
 tempfile = "3.27.0"
 hex = "0.4"
-zeroize = "1"
-# Cross-platform Chromium cookie key recovery + AES-128-CBC / AES-256-GCM
-# decryption. Used on Windows to unwrap the DPAPI-protected `Local State` key
-# and decrypt `v10`/`v20` cookie values; also lets Linux share one decrypt path.
-chromium-safestorage-core = "0.1"
+fs2 = "0.4"
 
 [target.'cfg(windows)'.dependencies]
+# Windows-only key recovery. Unix uses the native keyring/cookie adapters.
+zeroize = "1"
+chromium-safestorage-core = "0.1"
 # Safe wrapper around CryptUnprotectData (avoids `unsafe_code = forbid`).
 windows-dpapi = "0.2"
 # Pure-Rust parser for Chrome's `Local State` encrypted_key blob.
 dpapi-core = "0.2"
+
+[target.'cfg(unix)'.dependencies]
+nix = { version = "0.30", features = ["signal", "process"] }
 
 [dev-dependencies]
 cargo-husky = { version = "1", default-features = false, features = ["user-hooks"] }

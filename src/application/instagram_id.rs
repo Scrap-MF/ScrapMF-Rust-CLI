@@ -99,29 +99,19 @@ struct UserInfo {
 /// concurrent scrapes cannot collide, and `Drop` removes it even on the error
 /// paths.
 struct Scratch {
-    path: PathBuf,
+    dir: tempfile::TempDir,
 }
 
 impl Scratch {
     fn new(tag: &str) -> std::io::Result<Self> {
-        use std::sync::atomic::{AtomicU64, Ordering};
-        static COUNTER: AtomicU64 = AtomicU64::new(0);
-        let unique = COUNTER.fetch_add(1, Ordering::Relaxed);
-        let path =
-            std::env::temp_dir().join(format!("scrapmf-{tag}-{}-{}", std::process::id(), unique));
-        let _ = std::fs::remove_dir_all(&path);
-        std::fs::create_dir_all(&path)?;
-        Ok(Self { path })
+        let dir = tempfile::Builder::new()
+            .prefix(&format!("scrapmf-{tag}-"))
+            .tempdir()?;
+        Ok(Self { dir })
     }
 
     fn path(&self) -> &Path {
-        &self.path
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.path);
+        self.dir.path()
     }
 }
 
@@ -139,6 +129,7 @@ pub fn resolve(req: &ScrapeRequest, url: &str) -> anyhow::Result<String> {
     // argparse keeps the first of two destination flags — appending lost the
     // race and dropped a full profile dump into the real output tree.
     let mut scratch_req = req.clone();
+    scratch_req.url = url.to_string();
     scratch_req.output = Some(scratch.path().to_path_buf());
 
     let mut args = GalleryDl

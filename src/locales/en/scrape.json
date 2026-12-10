@@ -1,1 +1,16 @@
-{}
+{
+  "run": "Run",
+  "delete": "Delete",
+  "account_cookies_line": "{site}:{username} — cookies: {cookies}",
+  "browser_cookies_saved": "Browser cookies: {label}. Saved to {path}",
+  "cookie_db_kb_updated": "Cookie database: {size} KiB, updated {mtime}",
+  "output_dir_colon": "Output directory: {path}",
+  "profile_header": "Profile {name} — {count} account(s)",
+  "profile_id_label": "Profile ID: {id}",
+  "scrape_downloaded_incomplete": "{n} incomplete download(s)",
+  "scrape_downloaded_uncommon_codec": "{n} complete file(s) with an uncommon codec",
+  "batch_provider_unavailable": "{site}:{username}: provider {provider} unavailable",
+  "task_anonymous": "Anonymous (no cookies)",
+  "task_anonymous_help": "Never inherit site or browser credentials",
+  "task_auth_invalid": "{site}:{username}: authentication unavailable: {reason}"
+}

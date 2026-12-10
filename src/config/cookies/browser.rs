@@ -1,4 +1,4 @@
-//! Cookie profiles: named, shareable Netscape-format credential files.
+//! Browser capture, platform key recovery and session metadata.
 //!
 //! Storage lives at `~/.config/scrapmf/cookies/<name>.txt` in the classic
 //! Mozilla/Netscape format that gallery-dl consumes via `--cookies`. Files are
@@ -10,6 +10,14 @@
 //! `capture_chromium` tries every candidate key against the first encrypted
 //! cookie and keeps whichever validates.
 
+#[cfg(test)]
+use super::profiles::{delete_profile_at, sanitize_name};
+use super::{
+    AUTO_PROFILE_PREFIX, StoredCookie, load_profile, parse_netscape, profile_path, save_profile,
+    to_netscape_with_source,
+};
+#[cfg(test)]
+use super::{resolve_session, to_netscape};
 use std::path::{Path, PathBuf};
 
 // ─── Site domains ───────────────────────────────────────────────────────────
@@ -21,53 +29,6 @@ pub fn domains_for_site(site_key: &str) -> &'static [&'static str] {
 }
 
 // ─── Storage ────────────────────────────────────────────────────────────────
-
-/// Directory holding every cookie profile.
-pub fn cookies_dir() -> Option<PathBuf> {
-    crate::config::config_path()
-        .and_then(|p| p.parent().map(Path::to_path_buf))
-        .map(|base| base.join("cookies"))
-}
-
-/// Prefix of the profile scrapmf writes itself when it captures a browser
-/// session for a scrape. It lives in the cookies directory because that is
-/// what `--cookies` expects, but it is a cache and not a user profile: it is
-/// hidden from [`list_profiles`] and replaced on each capture.
-pub const AUTO_PROFILE_PREFIX: &str = "scrapmf-auto-";
-
-fn sanitize_name(name: &str) -> String {
-    crate::util::sanitize_component(name.trim(), 48, "unnamed")
-}
-
-pub fn profile_path(name: &str) -> Option<PathBuf> {
-    cookies_dir().map(|dir| dir.join(format!("{}.txt", sanitize_name(name))))
-}
-
-pub fn list_profiles() -> Vec<String> {
-    let Some(dir) = cookies_dir() else {
-        return Vec::new();
-    };
-    let Ok(entries) = std::fs::read_dir(&dir) else {
-        return Vec::new();
-    };
-    let mut names: Vec<String> = entries
-        .flatten()
-        .filter(|e| e.path().extension().is_some_and(|x| x == "txt"))
-        .filter_map(|e| {
-            e.path()
-                .file_stem()
-                .and_then(|s| s.to_str().map(String::from))
-        })
-        // `scrapmf-auto-*` is the internal capture cache written by the
-        // browser-cookie resolution, not something the user created. Listing it
-        // in Browse profiles made it look like a saved profile the user had to
-        // manage — and deleting it changed nothing, because the next scrape
-        // rewrote it.
-        .filter(|n| !n.starts_with(AUTO_PROFILE_PREFIX))
-        .collect();
-    names.sort();
-    names
-}
 
 pub(crate) fn now_secs() -> i64 {
     std::time::SystemTime::now()
@@ -114,157 +75,7 @@ pub fn source_metadata_line(browser: &str, networks: &[String]) -> String {
     )
 }
 
-/// One cookie row in Netscape format.
-#[derive(Clone, Debug)]
-pub struct StoredCookie {
-    /// Raw Chromium-encrypted blob — used only during capture, never serialized.
-    pub encrypted_value: Vec<u8>,
-    pub domain: String,
-    pub include_subdomains: bool,
-    pub path: String,
-    pub secure: bool,
-    /// Unix seconds; `0` = session cookie.
-    pub expires: i64,
-    pub name: String,
-    pub value: String,
-    pub http_only: bool,
-}
-
-const NETSCAPE_HEADER: &str =
-    "# Netscape HTTP Cookie File\n# This is a generated file! Do not edit.\n\n";
-
-fn cookie_to_netscape_line(c: &StoredCookie) -> String {
-    format!(
-        "{}{}\t{}\t{}\t{}\t{}\t{}\t{}",
-        if c.http_only { "#HttpOnly_" } else { "" },
-        c.domain,
-        if c.include_subdomains {
-            "TRUE"
-        } else {
-            "FALSE"
-        },
-        c.path,
-        if c.secure { "TRUE" } else { "FALSE" },
-        c.expires,
-        c.name,
-        c.value
-    )
-}
-
-/// Parse Netscape content into stored cookies. Skips comments, blank lines
-/// and malformed rows; errors only when no valid cookie line exists at all.
-/// The `#HttpOnly_` prefix convention is understood (http_only = true).
-pub fn parse_netscape(content: &str) -> Result<Vec<StoredCookie>, String> {
-    let mut out = Vec::new();
-    for raw in content.lines() {
-        let line = raw.trim_end_matches('\r');
-        if line.is_empty() || line.starts_with("# ") {
-            continue;
-        }
-        let (http_only, line) = match line.strip_prefix("#HttpOnly_") {
-            Some(rest) => (true, rest),
-            None => (false, line),
-        };
-        let f: Vec<&str> = line.split('\t').collect();
-        if f.len() != 7 || f[5].is_empty() {
-            continue;
-        }
-        let Ok(expires) = f[4].trim().parse::<i64>() else {
-            continue;
-        };
-        out.push(StoredCookie {
-            encrypted_value: Vec::new(),
-            domain: f[0].to_string(),
-            include_subdomains: f[1] == "TRUE",
-            path: f[2].to_string(),
-            secure: f[3] == "TRUE",
-            expires,
-            name: f[5].to_string(),
-            value: f[6].to_string(),
-            http_only,
-        });
-    }
-    if out.is_empty() {
-        return Err("no valid cookie lines found — expected Netscape format \
-                    (7 tab-separated fields per line, header '# Netscape HTTP Cookie File')"
-            .to_string());
-    }
-    Ok(out)
-}
-
-/// Serialize cookies into gallery-dl-ready Netscape content.
-pub fn to_netscape(cookies: &[StoredCookie]) -> String {
-    let mut out = String::from(NETSCAPE_HEADER);
-    for c in cookies {
-        out.push_str(&cookie_to_netscape_line(c));
-        out.push('\n');
-    }
-    out
-}
-
-/// Netscape content with the `scrapmf-source` comment placed *after* the
-/// mandatory header.
-///
-/// `MozillaCookieJar` (yt-dlp, curl, browser extensions) requires
-/// `# Netscape HTTP Cookie File` on the first line and rejects the file
-/// otherwise. gallery-dl's parser is tolerant, which is why the old order went
-/// unnoticed even though the exported file was not portable.
-pub fn to_netscape_with_source(
-    cookies: &[StoredCookie],
-    browser: &str,
-    networks: &[String],
-) -> String {
-    let mut out = String::from(NETSCAPE_HEADER);
-    out.push_str(&source_metadata_line(browser, networks));
-    for c in cookies {
-        out.push_str(&cookie_to_netscape_line(c));
-        out.push('\n');
-    }
-    out
-}
-
 // ─── Profile CRUD ───────────────────────────────────────────────────────────
-
-/// Load + validate a profile file. Returns the parsed cookies.
-pub fn load_profile(name: &str) -> Result<Vec<StoredCookie>, String> {
-    let path = profile_path(name).ok_or("cannot resolve cookies dir")?;
-    let content = std::fs::read_to_string(&path)
-        .map_err(|e| format!("cannot read cookie profile '{}': {e}", path.display()))?;
-    parse_netscape(&content)
-}
-
-/// Save a profile atomically with 0600 permissions. Content is validated first.
-pub fn save_profile(name: &str, netscape_content: &str) -> Result<PathBuf, String> {
-    parse_netscape(netscape_content)?;
-    let dir = cookies_dir().ok_or("cannot resolve cookies dir")?;
-    std::fs::create_dir_all(&dir).map_err(|e| format!("create cookies dir: {e}"))?;
-    crate::config::restrict_perms(&dir, true);
-    let path = profile_path(name).ok_or("invalid profile name")?;
-    crate::config::write_config_file(&path, netscape_content)
-        .map_err(|e| format!("write profile: {e}"))?;
-    Ok(path)
-}
-
-/// Delete a stored profile.
-///
-/// `Ok(true)` means the file was removed, `Ok(false)` that there was nothing to
-/// remove. The two are distinct on purpose: the UI reports them differently,
-/// because "already gone" usually means another screen moved underneath this
-/// one, while `Err` is a real failure such as a permission problem on the
-/// directory.
-pub fn delete_profile(name: &str) -> Result<bool, String> {
-    let path = profile_path(name).ok_or("invalid profile name")?;
-    delete_profile_at(&path)
-}
-
-fn delete_profile_at(path: &Path) -> Result<bool, String> {
-    if path.exists() {
-        std::fs::remove_file(path).map_err(|e| format!("delete profile: {e}"))?;
-        Ok(true)
-    } else {
-        Ok(false)
-    }
-}
 
 /// True when the browser's cookie database was written after `capture`.
 ///
@@ -346,73 +157,6 @@ pub fn auto_profile_name(channel: &str) -> String {
     format!("{AUTO_PROFILE_PREFIX}{channel}")
 }
 
-/// Resolve the session a scrape should use for one account.
-///
-/// Precedence, highest first:
-///
-/// 1. `cookies_browser` — an explicit `--cookies-from-browser` flag.
-/// 2. `cookie_profile` — a named profile. When it wins it also clears the
-///    browser source: mixing a named session with browser cookies would send
-///    two different identities in the same request.
-/// 3. `cookies_file` / `site_cfg.cookies` — a Netscape file.
-/// 4. `global_browser` — the single choice made under General settings.
-/// 5. `site_cfg.cookies_from_browser` — deprecated. Generated site files no
-///    longer carry it, so this only fires for configs written by hand, and it
-///    warns because it will shadow the global setting.
-///
-/// A named profile that has disappeared falls through to the browser with a
-/// warning rather than failing: a stale name should not cost the user their
-/// download.
-pub fn resolve_session(
-    cookie_profile: Option<&str>,
-    cookies_file: Option<PathBuf>,
-    cookies_browser: Option<String>,
-    global_browser: Option<String>,
-    site_cfg: Option<&crate::config::Site>,
-) -> (Option<PathBuf>, Option<String>) {
-    let mut file = cookies_file;
-    let explicit_browser = cookies_browser.is_some();
-    let mut browser = cookies_browser.or(global_browser);
-    if let Some(site) = site_cfg {
-        if file.is_none() {
-            file = site.cookies.clone();
-        }
-        if browser.is_none()
-            && let Some(legacy) = site.cookies_from_browser.as_deref()
-        {
-            tracing::warn!(
-                browser = legacy,
-                "site config sets cookies_from_browser — that setting is deprecated and \
-                 overrides the global choice; move it to General settings or delete the \
-                 line from sites/<name>.toml"
-            );
-            browser = Some(legacy.to_string());
-        }
-    }
-    if let Some(name) = cookie_profile {
-        match profile_path(name) {
-            Some(p) if p.exists() => {
-                file = Some(p);
-                browser = None;
-            }
-            _ => {
-                eprintln!(
-                    "⚠ cookie profile '{name}' not found — falling back to browser/session defaults"
-                );
-            }
-        }
-    }
-    // A cookies file is a deliberate, explicit choice. Sending it together with
-    // browser cookies can present two identities in one request, and gallery-dl
-    // applies `--cookies-from-browser` after `--cookies`, so the browser copy
-    // silently wins. Clear the browser source whenever a file is present, unless
-    // the caller explicitly asked for browser cookies too.
-    if file.is_some() && !explicit_browser {
-        browser = None;
-    }
-    (file, browser)
-}
-
 /// Whether a stored profile actually carries cookies for any of `sites`.
 ///
 /// Used to rank stored profiles so the ones that can authenticate a batch come
@@ -461,30 +205,8 @@ pub fn profile_summary(name: &str) -> Result<String, String> {
 // ─── Firefox capture ────────────────────────────────────────────────────────
 
 fn newest_firefox_cookie_db() -> Option<PathBuf> {
-    let root = if cfg!(windows) {
-        dirs::config_dir()?
-            .join("Mozilla")
-            .join("Firefox")
-            .join("Profiles")
-    } else {
-        dirs::home_dir()?.join(".mozilla").join("firefox")
-    };
-    let mut best: Option<(std::time::SystemTime, PathBuf)> = None;
-    for entry in std::fs::read_dir(&root).ok()?.flatten() {
-        let db = entry.path().join("cookies.sqlite");
-        if !db.is_file() {
-            continue;
-        }
-        if let Ok(meta) = std::fs::metadata(&db) {
-            let mtime = meta.modified().ok();
-            match (mtime, &best) {
-                (Some(t), Some((bt, _))) if t <= *bt => {}
-                (Some(t), _) => best = Some((t, db)),
-                _ => {}
-            }
-        }
-    }
-    best.map(|(_, p)| p)
+    let channel = crate::browsers::resolve_channel("firefox")?;
+    crate::browsers::find_cookie_db(channel, "cookies.sqlite").map(|database| database.path)
 }
 
 /// Extract cookies for `domains` from the most recent Firefox cookies.sqlite
@@ -702,190 +424,6 @@ fn chromium_paths(browser: &str) -> Option<ChromiumPaths> {
     })
 }
 
-/// Resolve the D-Bus session bus address, or `None` when there is no socket to
-/// talk to.
-///
-/// `DBUS_SESSION_BUS_ADDRESS` is **not** required: libdbus already falls back to
-/// the systemd user socket, so `secret-tool` and `kwalletctl6` find the bus
-/// without it. A previous version treated the missing variable as proof that
-/// the keyring was unreachable, which reported a working bus as broken and
-/// sent users to export a variable that was never the problem.
-///
-/// We still resolve the address ourselves for two reasons: to report the real
-/// state instead of guessing, and to inject it into the helper processes, which
-/// is what lets a keyring work from a shell that never inherited it.
-///
-/// Pure: the inputs are passed in rather than read from the environment, so
-/// this is testable without mutating process state (which needs `unsafe` on
-/// Rust 2024, and this crate forbids unsafe).
-fn resolve_dbus_address_in(
-    explicit: Option<&str>,
-    runtime_dir: Option<&str>,
-    uid: Option<u32>,
-) -> Option<String> {
-    let usable = |addr: &str| -> bool {
-        let addr = addr.trim();
-        !addr.is_empty() && !addr.contains("autolaunch:")
-    };
-
-    if let Some(addr) = explicit.map(str::trim).filter(|a| usable(a)) {
-        return Some(addr.to_string());
-    }
-    // systemd exports XDG_RUNTIME_DIR and places the bus beside it.
-    if let Some(dir) = runtime_dir.map(str::trim).filter(|d| !d.is_empty()) {
-        let candidate = format!("unix:path={dir}/bus");
-        if std::path::Path::new(&format!("{dir}/bus")).exists() {
-            return Some(candidate);
-        }
-    }
-    // Fall back to the conventional systemd location, deriving the uid from
-    // /proc/self/status. Absent inside a chroot or a bare TTY — which is exactly
-    // the case worth distinguishing in the error message.
-    if let Some(uid) = uid {
-        let dir = format!("/run/user/{uid}");
-        if std::path::Path::new(&format!("{dir}/bus")).exists() {
-            return Some(format!("unix:path={dir}/bus"));
-        }
-    }
-    None
-}
-
-/// Real uid of this process, read from `/proc/self/status`.
-fn current_uid() -> Option<u32> {
-    let status = std::fs::read_to_string("/proc/self/status").ok()?;
-    status.lines().find_map(|line| {
-        let rest = line.strip_prefix("Uid:")?;
-        rest.split_whitespace().next()?.parse().ok()
-    })
-}
-
-/// The D-Bus session bus address, if one is reachable from this process.
-fn resolve_dbus_address() -> Option<String> {
-    resolve_dbus_address_in(
-        std::env::var("DBUS_SESSION_BUS_ADDRESS").ok().as_deref(),
-        std::env::var("XDG_RUNTIME_DIR").ok().as_deref(),
-        current_uid(),
-    )
-}
-
-/// Whether the conventional per-user bus socket is visible from here.
-///
-/// False inside a chroot or a bare TTY, where the keyring daemon lives in the
-/// host namespace and simply cannot be reached — a fact no amount of code in
-/// scrapmf can change, and one worth stating plainly instead of blaming the
-/// browser's password.
-fn keyring_outside_namespace() -> bool {
-    match current_uid() {
-        Some(uid) => !std::path::Path::new(&format!("/run/user/{uid}/bus")).exists(),
-        None => false,
-    }
-}
-
-/// Public wrappers so `doctor` can report the real D-Bus state without
-/// duplicating the discovery logic (and its reasoning) here.
-pub fn resolve_dbus_address_for_doctor() -> Option<String> {
-    resolve_dbus_address()
-}
-
-pub fn keyring_outside_namespace_for_doctor() -> bool {
-    keyring_outside_namespace()
-}
-
-/// Actionable message for a keyring that cannot be reached at all.
-///
-/// The advice is ordered by what actually works. In a chroot, exporting
-/// `DBUS_SESSION_BUS_ADDRESS` changes nothing — the socket is in the host
-/// namespace — so the keyring-free import path is offered first, and the chroot
-/// case is named explicitly instead of being lumped in with "no D-Bus".
-#[allow(dead_code)]
-fn keyring_unreachable_error(display: &str) -> String {
-    let cause = if keyring_outside_namespace() {
-        format!(
-            "the D-Bus socket /run/user/<uid>/bus is not visible from here — this looks \
-             like a chroot, container or bare TTY, and the keyring daemon runs in the \
-             host session, so {display}'s encrypted cookies cannot be decrypted"
-        )
-    } else {
-        format!(
-            "no D-Bus session bus is reachable, so {display}'s encrypted cookies cannot \
-             be decrypted"
-        )
-    };
-    format!(
-        "{cause}\n  \
-         help: skip the keyring entirely — in {display} install \"Get cookies.txt LOCALLY\", \
-         log in, Export, then Configuration → Cookie profiles → Import → From file\n  \
-         help: outside a chroot, run scrapmf from your desktop session, or set \
-         DBUS_SESSION_BUS_ADDRESS=\"unix:path=/run/user/$UID/bus\" (uid from 'id -u')\n  \
-         note: this is an environment problem, not a scrapmf bug; libsecret and KWallet \
-         are both D-Bus clients"
-    )
-}
-
-/// KWallet client binaries, newest generation first. `kwallet-query` is the
-/// legacy KDE 4 tool and is absent on a modern Plasma 6 install, which ships
-/// `kwalletctl6`; the legacy name is kept last so old systems still work.
-const KWALLET_BINARIES: &[&str] = crate::browsers::KWALLET_CLIENTS;
-
-/// Probe KWallet for a channel's safe-storage password.
-///
-/// The KWallet folder is **per product** (`Brave Keys`, `Chrome Keys`,
-/// `Chromium Keys`, …), not shared. An earlier version hardcoded
-/// `"Chromium Keys"` for every browser, so on KDE a Brave install returned an
-/// empty string, the only surviving candidate was the legacy `"peanuts"`
-/// constant — which Chromium uses exclusively for `v10` — and every `v11`
-/// cookie failed to decrypt with "no cookies could be decrypted".
-///
-/// All (binary × folder) combinations are probed and deduplicated, so this
-/// works across KDE 5 and 6 without the caller having to know which generation
-/// is installed.
-fn kwallet_candidate_passwords(folders: &[&str], entry: &str) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    if entry.is_empty() || folders.is_empty() {
-        return out;
-    }
-    for bin in KWALLET_BINARIES {
-        let Ok(bin_path) = which::which(bin) else {
-            continue;
-        };
-        for folder in folders {
-            for args in [
-                vec!["kdewallet", "-f", folder, "-r", entry],
-                vec!["kdewallet", "--folder", folder, "--read-password", entry],
-            ] {
-                let mut cmd = std::process::Command::new(&bin_path);
-                cmd.args(&args);
-                // Hand the child a bus address explicitly. kwalletctl is a D-Bus
-                // client, and a shell that never inherited the session
-                // environment would otherwise leave it hunting for a socket it
-                // could have been told about.
-                if let Some(addr) = resolve_dbus_address() {
-                    cmd.env("DBUS_SESSION_BUS_ADDRESS", addr);
-                }
-                let Ok(output) = cmd.output() else {
-                    continue;
-                };
-                if !output.status.success() {
-                    continue;
-                }
-                let secret = String::from_utf8_lossy(&output.stdout).trim().to_string();
-                if !secret.is_empty() && !out.contains(&secret) {
-                    out.push(secret);
-                }
-            }
-        }
-    }
-    out
-}
-
-/// Candidate passwords for the browser's cookie key, most likely first:
-/// Secret Service → KWallet → legacy "peanuts".
-///
-/// Secret Service lookup: Chromium registers the item with an `application`
-/// attribute (and an `xdg:schema`). Schema v2 stores the secret base64-encoded,
-/// so both the decoded and the raw form are tried. Which `application` value a
-/// channel uses varies by build (Brave Origin is de-branded and has used both
-/// `brave` and `brave-origin`), so every candidate is probed.
 /// Secret Service schema Chromium registers its safe-storage item under.
 const LIBRECRYPT_SCHEMA: &str = "chrome_libsecret_os_crypt_password_v2";
 
@@ -915,7 +453,7 @@ fn chromium_candidate_passwords(
             cmd.args(&args);
             // Same reasoning as kwalletctl: tell the child where the bus is
             // rather than relying on the environment we may not have inherited.
-            if let Some(addr) = resolve_dbus_address() {
+            if let Some(addr) = crate::config::cookies::keyring::resolve_dbus_address() {
                 cmd.env("DBUS_SESSION_BUS_ADDRESS", addr);
             }
             let Ok(output) = cmd.output() else {
@@ -944,7 +482,9 @@ fn chromium_candidate_passwords(
     }
 
     // KWallet fallback (KDE, where kwalletd is the keyring provider).
-    for pw in kwallet_candidate_passwords(kwallet_folders, kwallet_key) {
+    for pw in
+        crate::config::cookies::keyring::kwallet_candidate_passwords(kwallet_folders, kwallet_key)
+    {
         if !out.contains(&pw) {
             out.push(pw);
         }
@@ -1237,13 +777,8 @@ pub fn is_flatpak_browser(browser: &str) -> bool {
     let Some(ch) = crate::browsers::resolve_channel(browser) else {
         return false;
     };
-    let Some(fp_id) = ch.flatpak_id else {
-        return false;
-    };
-    let Some(home) = crate::browsers::home() else {
-        return false;
-    };
-    home.join(".var").join("app").join(fp_id).is_dir()
+    crate::browsers::find_cookie_db(ch, crate::browsers::cookie_db_filename(ch))
+        .is_some_and(|database| database.origin == "flatpak")
 }
 
 pub fn capture_chromium(
@@ -1452,7 +987,7 @@ pub fn capture_chromium(
         #[cfg(not(windows))]
         if needs_keyring {
             tracing::debug!(
-                bus = resolve_dbus_address().is_some(),
+                bus = crate::config::cookies::keyring::resolve_dbus_address().is_some(),
                 candidates = candidate_keys.len(),
                 "cookie DB is keyring-encrypted"
             );
@@ -1562,7 +1097,7 @@ pub fn capture_chromium(
                 ));
             }
             #[cfg(not(windows))]
-            let kwallet_bins: Vec<&str> = KWALLET_BINARIES
+            let kwallet_bins: Vec<&str> = crate::config::cookies::keyring::KWALLET_BINARIES
                 .iter()
                 .copied()
                 .filter(|b| which::which(b).is_ok())
@@ -1579,12 +1114,12 @@ pub fn capture_chromium(
             // is what made an earlier version of this message report a working
             // keyring as broken.
             #[cfg(not(windows))]
-            let bus = resolve_dbus_address();
+            let bus = crate::config::cookies::keyring::resolve_dbus_address();
             #[cfg(not(windows))]
             let wallet_client_present = !kwallet_bins.is_empty();
             #[cfg(not(windows))]
             let keyring_state = match (&bus, needs_keyring, candidate_keys.is_empty()) {
-                (None, true, _) if keyring_outside_namespace() => {
+                (None, true, _) if crate::config::cookies::keyring::keyring_outside_namespace() => {
                     "the D-Bus socket /run/user/<uid>/bus is not visible here (chroot, \
                      container or bare TTY) — the keyring runs in the host session"
                         .to_string()
@@ -1670,7 +1205,9 @@ pub fn capture_chromium(
             // another namespace, so the keyring-free path is offered first.
             #[cfg(not(windows))]
             if bus.is_none() && needs_keyring {
-                return Err(keyring_unreachable_error(paths.display));
+                return Err(crate::config::cookies::keyring::keyring_unreachable_error(
+                    paths.display,
+                ));
             }
             #[cfg(windows)]
             {
@@ -2081,8 +1618,14 @@ mod tests {
     fn kwallet_lookup_is_a_noop_without_an_entry() {
         // No entry name means there is nothing to ask for; must not spawn any
         // process and must not invent candidates.
-        assert!(kwallet_candidate_passwords(&["Brave Keys"], "").is_empty());
-        assert!(kwallet_candidate_passwords(&[], "Brave Safe Storage").is_empty());
+        assert!(
+            crate::config::cookies::keyring::kwallet_candidate_passwords(&["Brave Keys"], "")
+                .is_empty()
+        );
+        assert!(
+            crate::config::cookies::keyring::kwallet_candidate_passwords(&[], "Brave Safe Storage")
+                .is_empty()
+        );
     }
 
     // ─── D-Bus discovery ───────────────────────────────────────────────────
@@ -2090,7 +1633,11 @@ mod tests {
     /// The environment variable wins when it is set to a real address.
     #[test]
     fn dbus_prefers_an_explicit_address() {
-        let addr = resolve_dbus_address_in(Some("unix:path=/tmp/custom-bus"), None, None);
+        let addr = crate::config::cookies::keyring::resolve_dbus_address_in(
+            Some("unix:path=/tmp/custom-bus"),
+            None,
+            None,
+        );
         assert_eq!(addr.as_deref(), Some("unix:path=/tmp/custom-bus"));
     }
 
@@ -2102,7 +1649,8 @@ mod tests {
         let dir = tempfile::TempDir::new().expect("tempdir");
         std::fs::write(dir.path().join("bus"), b"").expect("write socket placeholder");
         let runtime = dir.path().to_string_lossy().into_owned();
-        let addr = resolve_dbus_address_in(None, Some(&runtime), None);
+        let addr =
+            crate::config::cookies::keyring::resolve_dbus_address_in(None, Some(&runtime), None);
         assert_eq!(
             addr,
             Some(format!("unix:path={runtime}/bus")),
@@ -2112,10 +1660,20 @@ mod tests {
 
     #[test]
     fn dbus_ignores_empty_and_autolaunch_addresses() {
-        assert_eq!(resolve_dbus_address_in(Some(""), None, None), None);
-        assert_eq!(resolve_dbus_address_in(Some("   "), None, None), None);
         assert_eq!(
-            resolve_dbus_address_in(Some("autolaunch:0123456789abcdef"), None, None),
+            crate::config::cookies::keyring::resolve_dbus_address_in(Some(""), None, None),
+            None
+        );
+        assert_eq!(
+            crate::config::cookies::keyring::resolve_dbus_address_in(Some("   "), None, None),
+            None
+        );
+        assert_eq!(
+            crate::config::cookies::keyring::resolve_dbus_address_in(
+                Some("autolaunch:0123456789abcdef"),
+                None,
+                None
+            ),
             None,
             "an autolaunch address is not a real socket"
         );
@@ -2126,13 +1684,19 @@ mod tests {
         let dir = tempfile::TempDir::new().expect("tempdir");
         let runtime = dir.path().to_string_lossy().into_owned();
         // No bus file in the runtime dir, and no uid to fall back to.
-        assert_eq!(resolve_dbus_address_in(None, Some(&runtime), None), None);
+        assert_eq!(
+            crate::config::cookies::keyring::resolve_dbus_address_in(None, Some(&runtime), None),
+            None
+        );
     }
 
     #[test]
     fn current_uid_is_readable_on_linux() {
         if cfg!(target_os = "linux") {
-            assert!(current_uid().is_some(), "uid must be readable from /proc");
+            assert!(
+                crate::config::cookies::keyring::current_uid().is_some(),
+                "uid must be readable from /proc"
+            );
         }
     }
 
@@ -2141,7 +1705,7 @@ mod tests {
     /// the socket is in another namespace.
     #[test]
     fn keyring_error_offers_the_keyring_free_path_first() {
-        let msg = keyring_unreachable_error("Brave Origin");
+        let msg = crate::config::cookies::keyring::keyring_unreachable_error("Brave Origin");
         let import_at = msg.find("Import").expect("must mention Import");
         let export_at = msg
             .find("DBUS_SESSION_BUS_ADDRESS")
@@ -2158,9 +1722,14 @@ mod tests {
     fn namespace_and_dbus_state_agree_on_this_host() {
         // Discovery and the namespace probe must not contradict each other: a
         // visible socket means the keyring is not outside the namespace.
-        if std::path::Path::new(&format!("/run/user/{}/bus", current_uid().unwrap_or(0))).exists() {
-            assert!(!keyring_outside_namespace());
-            assert!(resolve_dbus_address().is_some());
+        if std::path::Path::new(&format!(
+            "/run/user/{}/bus",
+            crate::config::cookies::keyring::current_uid().unwrap_or(0)
+        ))
+        .exists()
+        {
+            assert!(!crate::config::cookies::keyring::keyring_outside_namespace());
+            assert!(crate::config::cookies::keyring::resolve_dbus_address().is_some());
         }
     }
 

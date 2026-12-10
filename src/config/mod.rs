@@ -75,6 +75,7 @@ fn config_cache() -> &'static Mutex<Option<Arc<Config>>> {
 
 /// Clear the in-memory config cache (called after save/update and in tests).
 pub fn clear_cache() {
+    crate::i18n::clear_language_cache();
     if let Ok(mut g) = config_cache().lock() {
         *g = None;
     }
@@ -105,9 +106,8 @@ fn load_inner() -> anyhow::Result<Config> {
     // failure here must not stop scrapmf from running with the rest of the
     // config, but it was previously dropped entirely, so it never even reached
     // the startup warn that would have said what went wrong.
-    if let Err(e) = migrations::migrate_inline_config_to_files() {
-        tracing::warn!(error = %e, "inline config migration failed — continuing without it");
-    }
+    migrations::migrate_inline_config_to_files()
+        .context("inline config migration failed; original configuration was retained")?;
     let Some(path) = config_path() else {
         return Ok(Config::default());
     };
@@ -266,7 +266,46 @@ pub fn save(cfg: &Config) -> anyhow::Result<()> {
         std::fs::create_dir_all(parent).context("create config dir")?;
         fs::restrict_perms(parent, true);
     }
-    let content = toml::to_string_pretty(cfg).context("serialize config")?;
+    let fresh = toml::Value::try_from(cfg).context("serialize config")?;
+    let mut document: toml::Value = if path.exists() {
+        toml::from_str(&std::fs::read_to_string(&path)?)
+            .context("refusing to overwrite malformed configuration")?
+    } else {
+        toml::Value::Table(toml::map::Map::new())
+    };
+    // Update known preferences without erasing extension keys or legacy inline
+    // tables. Remove optional known keys too, so selecting None really clears them.
+    for (section, keys) in [
+        (
+            "general",
+            &["output_dir", "archive", "cookies_from_browser", "language"][..],
+        ),
+        ("backend", &["gallery_dl_path", "auto_install_backends"][..]),
+        (
+            "plugins",
+            &[
+                "threads_disabled",
+                "tiktok_disabled",
+                "termux_scan_disabled",
+            ][..],
+        ),
+    ] {
+        let root = document
+            .as_table_mut()
+            .context("expected configuration table")?;
+        let table = root
+            .entry(section.to_string())
+            .or_insert_with(|| toml::Value::Table(toml::map::Map::new()))
+            .as_table_mut()
+            .context("expected preference table")?;
+        for key in keys {
+            table.remove(*key);
+        }
+        if let Some(values) = fresh.get(section).and_then(toml::Value::as_table) {
+            table.extend(values.clone());
+        }
+    }
+    let content = toml::to_string_pretty(&document).context("serialize config")?;
     write_config_file(&path, &content)?;
     clear_cache();
     Ok(())
@@ -274,7 +313,7 @@ pub fn save(cfg: &Config) -> anyhow::Result<()> {
 
 /// Load, mutate in place, and persist the main config.
 pub fn update(f: impl FnOnce(&mut Config)) -> anyhow::Result<()> {
-    let mut cfg = load().unwrap_or_default();
+    let mut cfg = load().context("refusing to overwrite unreadable configuration")?;
     f(&mut cfg);
     save(&cfg)
 }
@@ -370,9 +409,11 @@ pub fn ensure_default_config() -> anyhow::Result<()> {
                 // Preserve everything except the offending output_dir: only
                 // `general.output_dir` changes, so presets/profiles/sites that
                 // still live inline are not wiped by the migration.
-                let mut new_cfg = cfg.clone();
-                new_cfg.general.output_dir = std::path::PathBuf::from("~/scrapmf");
-                if let Ok(body) = toml::to_string_pretty(&new_cfg) {
+                // Preserve inline tables and unknown keys: Config deliberately
+                // skips serializing layered settings.
+                let mut document: toml::Value = toml::from_str(&s)?;
+                document["general"]["output_dir"] = toml::Value::String("~/scrapmf".into());
+                if let Ok(body) = toml::to_string_pretty(&document) {
                     let header = r#"# scrapmf — main config
 # XDG: ~/.config/scrapmf/config.toml (0o600, dir 0o700)
 # This file is the global defaults. Site and profile files override it.

@@ -182,18 +182,8 @@ pub fn find_by_host(host: &str) -> Option<&'static SiteSpec> {
 }
 
 pub fn find_by_url(url: &str) -> Option<&'static SiteSpec> {
-    let mut best: Option<(&SiteSpec, usize)> = None;
-    for spec in REGISTRY {
-        for pat in spec.patterns {
-            if url.contains(pat) {
-                let len = pat.len();
-                if best.is_none_or(|(_, l)| len > l) {
-                    best = Some((spec, len));
-                }
-            }
-        }
-    }
-    best.map(|(s, _)| s)
+    let parsed = url::Url::parse(url).ok()?;
+    find_by_host(parsed.host_str()?)
 }
 
 pub fn domains_for_site(site_key: &str) -> &'static [&'static str] {

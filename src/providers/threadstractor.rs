@@ -39,7 +39,7 @@ impl Provider for Threadstractor {
     }
 
     fn is_available(&self) -> bool {
-        crate::plugins::threads_enabled()
+        crate::plugins::threads_enabled() && Self::binary().is_ok()
     }
 
     fn version(&self) -> anyhow::Result<String> {
@@ -93,7 +93,7 @@ impl Provider for Threadstractor {
         // keeps ownership of the canonical record and bridges the two — see
         // `crate::application::threads_archive` — so enabling it here is what
         // makes the plugin consult and update its ledger.
-        if req.archive.is_some() {
+        if req.archive.is_some() && !req.no_archive {
             args.push(OsString::from("--archive"));
         }
 

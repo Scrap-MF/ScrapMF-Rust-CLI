@@ -5,7 +5,6 @@ use anyhow::{Context, Result};
 
 use crate::application::scraper::{ScrapeRequest, validate_output_path, validate_url};
 use crate::config;
-use crate::providers::gallery_dl::GalleryDl;
 
 /// Handle `scrapmf scrape` command — Phase 2-4: validate, resolve preset, execute.
 // CLI flags map 1:1 to parameters; grouping them would only obscure the call
@@ -50,7 +49,7 @@ pub fn run(
     }
 
     // 3. Load config and resolve preset
-    let cfg = config::load().unwrap_or_default();
+    let cfg = config::load().context("load scrape configuration")?;
     let resolved_preset = config::resolve_preset(validated.as_str(), preset.as_deref(), &cfg);
     if let Some(ref p) = resolved_preset {
         tracing::debug!(pattern = ?p.pattern, "resolved preset");
@@ -81,52 +80,6 @@ pub fn run(
         cfg.general.cookies_from_browser.clone(),
         resolved_site.as_ref().map(|(_, s)| &**s),
     );
-
-    // On Windows, gallery-dl cannot read a live browser cookie DB (DPAPI +
-    // file locks). Prefer a captured profile: try to capture one now from the
-    // resolved browser and fall back to the browser source only if capture
-    // fails (gallery-dl will then report the underlying DPAPI error).
-    #[cfg(windows)]
-    let mut cookies_file = cookies_file;
-    #[cfg(windows)]
-    let mut cookies_from_browser = cookies_from_browser;
-    #[cfg(windows)]
-    if cookies_from_browser.is_some() {
-        // Firefox stores cookies in plain text in cookies.sqlite, so gallery-dl
-        // can read them directly on Windows without DPAPI capture. Only
-        // Chromium-family browsers need the capture step below.
-        let browser = cookies_from_browser
-            .as_deref()
-            .unwrap_or_default()
-            .split(':')
-            .next()
-            .unwrap_or_default();
-        let is_firefox = browser.eq_ignore_ascii_case("firefox");
-        if !is_firefox {
-            let site_key = resolved_site
-                .as_ref()
-                .map(|(k, _)| (*k).clone())
-                .unwrap_or_else(|| "instagram".to_string());
-            if let Some(browser) = cookies_from_browser.clone() {
-                let auto_name = crate::config::cookies::auto_profile_name(&browser);
-                match crate::config::cookies::capture_chromium(&browser, &[site_key], &auto_name) {
-                    Ok((path, _)) => {
-                        cookies_file = Some(path);
-                        cookies_from_browser = None;
-                    }
-                    Err(e) => {
-                        crate::output::print_error(&e);
-                        crate::output::print_help(
-                            "create a cookie profile in scrapmf (Configuration -> Cookie profiles), use Firefox, or export cookies to a Netscape cookies.txt and pass --cookies <file>",
-                        );
-                        // Do not fall back to gallery-dl's own browser-cookie reader on
-                        // Windows: it cannot handle DPAPI and only repeats the error.
-                        return Err(anyhow::anyhow!("cookie capture failed"));
-                    }
-                }
-            }
-        }
-    }
 
     // 4d. Build ScrapeRequest DTO (site > preset > CLI)
     let req = ScrapeRequest {
@@ -164,12 +117,7 @@ pub fn run(
     };
 
     // 5. Provider args (gallery-dl, or the threads plugin for threads URLs)
-    let provider: Box<dyn crate::providers::Provider> =
-        if crate::application::scraper::is_threads_url(&req.url) {
-            Box::new(crate::providers::threadstractor::Threadstractor)
-        } else {
-            Box::new(GalleryDl)
-        };
+    let provider = crate::application::scraper::provider_for_url(&req.url);
     let args = provider
         .build_args(&req)
         .context("failed to build provider args")?;
@@ -245,10 +193,7 @@ pub fn run(
         Err(e) => {
             // User abort (Ctrl+C in dashboard): clean message + exit code 130
             // (128+SIGINT convention) so scripts can distinguish it from errors.
-            if e.chain().any(|c| {
-                c.to_string()
-                    .contains(crate::i18n::t("aborted_by_user").as_str())
-            }) {
+            if crate::error::is_aborted(&e) {
                 crate::output::print_note(&crate::i18n::t("cancelled_by_user"));
                 std::process::exit(130);
             }
@@ -311,6 +256,9 @@ pub fn run(
         ));
     }
 
+    if outcome.status() != crate::application::scraper::OutcomeStatus::Success {
+        anyhow::bail!("download completed with partial failures (see report above)");
+    }
     Ok(())
 }
 
@@ -360,8 +308,25 @@ fn run_scrape(
                 }
             }),
         };
-        let result =
-            crate::application::scraper::scrape_with_hooks(req, dry_run, Some(&mut hooks), &abort);
+        let result = crate::ui::run_dashboard(state.clone(), abort.clone(), false, || {
+            state
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .set_running(0);
+            let result = crate::application::scraper::scrape_with_hooks(
+                req,
+                dry_run,
+                Some(&mut hooks),
+                &abort,
+            );
+            let mut state = state.lock().unwrap_or_else(|p| p.into_inner());
+            match &result {
+                Ok(_) => state.finish_ok(0),
+                Err(error) if crate::error::is_aborted(error) => state.cancel_from(0),
+                Err(error) => state.finish_failed(0, error.to_string()),
+            }
+            result
+        });
         let failed = result.is_err();
         let status = crate::application::runlog::status_line(&result);
         runlog.borrow_mut().finish(&status);

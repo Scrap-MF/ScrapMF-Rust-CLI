@@ -10,6 +10,26 @@ use crate::error::ScrapmfError;
 /// `exit code 4 / stderr: exit code 4` a failed scrape used to show.
 pub(crate) const NO_STDERR: &str = "(no output)";
 
+fn terminate_tree(child: &mut std::process::Child) {
+    #[cfg(unix)]
+    if let Ok(pid) = i32::try_from(child.id()) {
+        let _ = nix::sys::signal::killpg(
+            nix::unistd::Pid::from_raw(pid),
+            nix::sys::signal::Signal::SIGKILL,
+        );
+    }
+    #[cfg(windows)]
+    {
+        let _ = Command::new("taskkill")
+            .args(["/PID", &child.id().to_string(), "/T", "/F"])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
 /// Spawn a command, transparently retrying transient `ETXTBSY` failures.
 ///
 /// Under heavy parallel test execution, `exec` on a file written moments ago
@@ -183,7 +203,7 @@ impl Executor {
     ) -> Result<std::process::ExitStatus, ScrapmfError> {
         use std::io::{BufRead, BufReader};
         use std::sync::atomic::Ordering;
-        use std::sync::mpsc::channel;
+        use std::sync::mpsc::sync_channel;
         use std::thread;
 
         if Self::find_binary(binary).is_none() {
@@ -197,6 +217,11 @@ impl Executor {
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped());
         apply_managed_path(&mut cmd);
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            cmd.process_group(0);
+        }
         let mut child = spawn_with_retry(&mut cmd).map_err(ScrapmfError::Io)?;
 
         // Drain stderr on a helper thread; forward lines back via channel.
@@ -204,7 +229,7 @@ impl Executor {
             .stderr
             .take()
             .ok_or_else(|| ScrapmfError::Io(std::io::Error::other("child stderr not captured")))?;
-        let (tx_err, rx_err) = channel::<String>();
+        let (tx_err, rx_err) = sync_channel::<String>(1024);
         thread::spawn(move || {
             let reader = BufReader::new(stderr);
             for line in reader.lines() {
@@ -228,7 +253,7 @@ impl Executor {
             .stdout
             .take()
             .ok_or_else(|| ScrapmfError::Io(std::io::Error::other("child stdout not captured")))?;
-        let (tx_out, rx_out) = channel::<String>();
+        let (tx_out, rx_out) = sync_channel::<String>(1024);
         thread::spawn(move || {
             let reader = BufReader::new(stdout);
             for line in reader.lines() {
@@ -250,15 +275,14 @@ impl Executor {
         loop {
             // Abort requested → kill child, drain stderr, report Aborted
             if abort.load(Ordering::Relaxed) {
-                let _ = child.kill();
-                let _ = child.wait();
+                terminate_tree(&mut child);
                 while let Ok(line) = rx_err.try_recv() {
                     on_stderr_line(&line);
                 }
                 return Err(ScrapmfError::Aborted);
             }
             // Drain any stderr lines that arrived.
-            while let Ok(line) = rx_err.try_recv() {
+            for line in rx_err.try_iter().take(128) {
                 on_stderr_line(&line);
                 if stderr_tail.len() == 40 {
                     stderr_tail.pop_front();
@@ -282,6 +306,13 @@ impl Executor {
                     // open.
                     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
                     loop {
+                        if abort.load(Ordering::Relaxed) {
+                            terminate_tree(&mut child);
+                            return Err(ScrapmfError::Aborted);
+                        }
+                        if std::time::Instant::now() >= deadline {
+                            break;
+                        }
                         match rx_err.recv_timeout(std::time::Duration::from_millis(100)) {
                             Ok(line) => {
                                 on_stderr_line(&line);
@@ -306,7 +337,16 @@ impl Executor {
             }
         }
 
-        let status = child.wait().map_err(ScrapmfError::Io)?;
+        let status = loop {
+            if abort.load(Ordering::Relaxed) {
+                terminate_tree(&mut child);
+                return Err(ScrapmfError::Aborted);
+            }
+            if let Some(status) = child.try_wait().map_err(ScrapmfError::Io)? {
+                break status;
+            }
+            thread::sleep(std::time::Duration::from_millis(100));
+        };
         if !status.success() {
             tracing::error!(binary = %binary, code = %crate::error::exit_code_label(status.code()), "backend failed");
             let tail = stderr_tail

@@ -1,104 +1,11 @@
+//! Content presentation and compatibility exports.
 use crate::cli::interactive::menu;
 
-/// Content types selectable per account in Scrape as Profile.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub(super) enum ContentKind {
-    Posts,
-    Videos,
-    Photos,
-    Media,
-    Reels,
-    Highlights,
-    Stories,
-    Profile,
-    Albums,
-    /// Numeric account id, written as `Instagram_id.txt` at the account root.
-    /// Not media — gallery-dl resolves it from the profile's `/info/` view.
-    InstagramId,
-}
+pub(super) use crate::domain::content::ContentKind;
 
-impl ContentKind {
-    pub(super) fn label(&self) -> &'static str {
-        match self {
-            ContentKind::Posts => "Posts",
-            ContentKind::Videos => "Videos",
-            ContentKind::Photos => "Photos",
-            ContentKind::Media => "Media",
-            ContentKind::Reels => "Reels",
-            ContentKind::Highlights => "Highlights",
-            ContentKind::Stories => "Stories",
-            ContentKind::Profile => "Profile",
-            ContentKind::Albums => "Albums",
-            ContentKind::InstagramId => "Instagram_id",
-        }
-    }
-
-    pub(super) fn from_label(s: &str) -> Option<Self> {
-        match s {
-            "Posts" => Some(ContentKind::Posts),
-            "Videos" => Some(ContentKind::Videos),
-            "Photos" => Some(ContentKind::Photos),
-            "Media" => Some(ContentKind::Media),
-            "Reels" => Some(ContentKind::Reels),
-            "Highlights" => Some(ContentKind::Highlights),
-            "Stories" => Some(ContentKind::Stories),
-            "Profile" => Some(ContentKind::Profile),
-            "Albums" => Some(ContentKind::Albums),
-            "Instagram_id" => Some(ContentKind::InstagramId),
-            _ => None,
-        }
-    }
-}
-
-/// Site-aware content menu options. First entry is always the shortcut label "All".
-/// Delegates to the central `crate::sites` registry — adding a site = one registry entry.
-pub(super) fn content_options(site: &str) -> Vec<&'static str> {
-    if let Some(spec) = crate::sites::registry::find_by_id(site) {
-        // TikTok stories are only offered when the tikstractormf plugin is
-        // available; gallery-dl alone does not surface them in the menu.
-        if site == "tiktok" && !crate::plugins::tiktok_enabled() {
-            return spec
-                .content_kinds
-                .iter()
-                .copied()
-                .filter(|k| *k != "Stories")
-                .collect();
-        }
-        return spec.content_kinds.to_vec();
-    }
-    vec!["All", "Posts"]
-}
-
-/// Resolve MultiSelect labels to ContentKinds for a site.
-/// Selecting "All" expands to every real kind of the site's menu.
-/// An empty `picked` (canceled / nothing selected) stays empty — the
-/// caller treats that as "skip this account".
-pub(super) fn resolve_kinds(site: &str, picked: &[String]) -> Vec<ContentKind> {
-    if picked.iter().any(|l| l == "All") {
-        return content_options(site)
-            .iter()
-            .filter_map(|l| ContentKind::from_label(l))
-            .collect();
-    }
-    picked
-        .iter()
-        .filter_map(|l| ContentKind::from_label(l))
-        .collect()
-}
-
-/// Remove network/account segments from directory templates so the tree is
-/// rooted at {scrapmf_root} (= username for quick scrapes):
-///   [root, category, username, subcategory]  →  [root, subcategory]
-///   [root, category, user[name], videos]     →  [root, videos]
-/// All other segments (highlights grouping, date folders, ids) are preserved.
-/// Directory template segments that identify the network/account. Quick
-/// scrape strips these so files land under `<root>/<content-type>/`.
-pub(super) const IDENTITY_SEGMENTS: &[&str] =
-    &["{category}", "{username}", "{user}", "{user[name]}"];
-
-pub(super) fn is_identity_segment(s: &str) -> bool {
-    IDENTITY_SEGMENTS.contains(&s)
-}
+pub(super) use crate::application::content::{
+    build_tagged_urls, content_options, resolve_kinds, select_urls,
+};
 
 /// Whether a site offers a content-type menu (multiple content kinds).
 /// Generic sites only have Posts — no menu, auto [Posts].
@@ -117,50 +24,6 @@ pub(super) fn shortcut_applicable(selected: &[(String, String, crate::config::Ac
     }
     let first_site = &selected[0].0;
     selected.iter().all(|(s, _, _)| s == first_site) && site_has_content_menu(first_site)
-}
-
-pub(super) fn build_tagged_urls(site: &str, username: &str) -> Vec<(ContentKind, String)> {
-    if let Some(spec) = crate::sites::registry::find_by_id(site) {
-        let mut out = Vec::with_capacity(spec.url_templates.len());
-        for (label, tmpl) in spec.url_templates {
-            // Skip TikTok stories when the plugin is not available.
-            if site == "tiktok" && *label == "Stories" && !crate::plugins::tiktok_enabled() {
-                continue;
-            }
-            let kind = ContentKind::from_label(label).unwrap_or(ContentKind::Posts);
-            let url = tmpl.replace("{username}", username);
-            out.push((kind, url));
-        }
-        if !out.is_empty() {
-            return out;
-        }
-    }
-    vec![(
-        ContentKind::Posts,
-        format!("https://www.{site}.com/{username}/"),
-    )]
-}
-
-/// Filter tagged URLs by selected kinds. Returns (primary url, extra urls).
-/// Duplicate URLs (e.g. tiktok Videos+Photos sharing /posts) are deduped.
-pub(super) fn select_urls(
-    tagged: &[(ContentKind, String)],
-    kinds: &[ContentKind],
-) -> Option<(String, Vec<String>)> {
-    let chosen: Vec<&(ContentKind, String)> = if kinds.is_empty() || tagged.is_empty() {
-        return None;
-    } else {
-        tagged.iter().filter(|(k, _)| kinds.contains(k)).collect()
-    };
-    if chosen.is_empty() {
-        return None;
-    }
-    let mut seen = std::collections::HashSet::new();
-    let mut unique = chosen.into_iter().filter(|(_, u)| seen.insert(u.clone()));
-    let first = unique.next()?;
-    let url = first.1.clone();
-    let extra: Vec<String> = unique.map(|(_, u)| u.clone()).collect();
-    Some((url, extra))
 }
 
 /// Build unique `{site}:{username}` labels for a list of accounts.

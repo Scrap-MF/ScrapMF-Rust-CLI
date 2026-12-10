@@ -1,1 +1,16 @@
-{}
+{
+  "run": "Ejecutar",
+  "delete": "Eliminar",
+  "account_cookies_line": "{site}:{username} — cookies: {cookies}",
+  "browser_cookies_saved": "Cookies del navegador: {label}. Guardado en {path}",
+  "cookie_db_kb_updated": "Base de cookies: {size} KiB, actualizada {mtime}",
+  "output_dir_colon": "Directorio de salida: {path}",
+  "profile_header": "Perfil {name} — {count} cuenta(s)",
+  "profile_id_label": "ID del perfil: {id}",
+  "scrape_downloaded_incomplete": "{n} descarga(s) incompleta(s)",
+  "scrape_downloaded_uncommon_codec": "{n} archivo(s) completo(s) con un códec poco común",
+  "batch_provider_unavailable": "{site}:{username}: proveedor {provider} no disponible",
+  "task_anonymous": "Anónimo (sin cookies)",
+  "task_anonymous_help": "No heredar credenciales del sitio ni del navegador",
+  "task_auth_invalid": "{site}:{username}: autenticación no disponible: {reason}"
+}

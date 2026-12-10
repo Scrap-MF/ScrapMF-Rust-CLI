@@ -207,6 +207,9 @@ pub struct TaskAccount {
     /// a task spanning networks follows what each one actually supports.
     #[serde(default)]
     pub kinds: Vec<String>,
+    /// Absent in legacy tasks: retain the existing account/site/global rules.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<crate::domain::SessionSelection>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

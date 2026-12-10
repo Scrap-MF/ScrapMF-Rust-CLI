@@ -95,7 +95,9 @@ impl Provider for GalleryDl {
             args.push(OsString::from(browser));
         }
         // Archive — only if explicitly set (removed by default to avoid skipping posts)
-        if let Some(ref archive) = req.archive {
+        if let Some(ref archive) = req.archive
+            && !req.no_archive
+        {
             args.push(OsString::from("--download-archive"));
             args.push(archive.as_os_str().to_owned());
         }
