@@ -61,17 +61,6 @@ pub(super) fn prepare_browser_session(
     Ok(Some(work))
 }
 
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn firefox_on_windows_does_not_require_chromium_capture() {
-        assert!(!super::needs_capture(true, false, "firefox"));
-        assert!(super::needs_capture(true, false, "chrome"));
-        assert!(super::needs_capture(false, true, "brave-origin"));
-        assert!(!super::needs_capture(false, false, "brave"));
-    }
-}
-
 /// Translate a browser selection into the exact spec gallery-dl reads directly.
 pub(super) fn resolve_cookie_browser(req: &mut ScrapeRequest) {
     if req.cookies_file.is_some() {
@@ -132,4 +121,15 @@ fn gallery_dl_cookie_spec_uncached(browser: &str) -> Option<String> {
             None => name.to_string(),
         },
     )
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn firefox_on_windows_does_not_require_chromium_capture() {
+        assert!(!super::needs_capture(true, false, "firefox"));
+        assert!(super::needs_capture(true, false, "chrome"));
+        assert!(super::needs_capture(false, true, "brave-origin"));
+        assert!(!super::needs_capture(false, false, "brave"));
+    }
 }

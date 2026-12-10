@@ -596,22 +596,6 @@ fn ensure_success(outcome: &ScrapeOutcome) -> anyhow::Result<()> {
     );
 }
 
-/// Rewrite a `cookies_from_browser` request into the exact spec gallery-dl
-/// accepts, pointing at the profile scrapmf resolved.
-///
-/// Two failures used to meet here and both ended as an anonymous request:
-///
-/// * gallery-dl knows browser *families*, not channels. Every Brave build is
-///   `brave` to it, so `brave-origin` was discarded with
-///   `Unsupported browser 'brave-origin'` and the run continued without
-///   cookies.
-/// * gallery-dl resolves a profile root itself and picks the newest database.
-///   scrapmf preferred `Default`, so the two processes could read different
-///   sessions even though both said "Brave Origin".
-///
-/// Resolving the profile here and handing gallery-dl its directory removes
-/// both ambiguities: gallery-dl checks `<dir>/Cookies` first, so it reads
-
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 #[path = "service_tests.rs"]

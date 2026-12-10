@@ -6,21 +6,32 @@ use anyhow::{Context, Result};
 use crate::application::scraper::{ScrapeRequest, validate_output_path, validate_url};
 use crate::config;
 
+/// CLI options for `scrapmf scrape`.
+pub struct ScrapeArgs {
+    pub url: String,
+    pub output: Option<PathBuf>,
+    pub preset: Option<String>,
+    pub cookies: Option<PathBuf>,
+    pub cookies_from_browser: Option<String>,
+    pub dry_run: bool,
+    pub no_archive: bool,
+    pub profile_pic_only: bool,
+    pub verbose: u8,
+}
+
 /// Handle `scrapmf scrape` command — Phase 2-4: validate, resolve preset, execute.
-// CLI flags map 1:1 to parameters; grouping them would only obscure the call
-// site in main.rs.
-#[allow(clippy::too_many_arguments)]
-pub fn run(
-    url: String,
-    output: Option<PathBuf>,
-    preset: Option<String>,
-    cookies: Option<PathBuf>,
-    cookies_from_browser: Option<String>,
-    dry_run: bool,
-    no_archive: bool,
-    profile_pic_only: bool,
-    verbose: u8,
-) -> Result<()> {
+pub fn run(args: ScrapeArgs) -> Result<()> {
+    let ScrapeArgs {
+        url,
+        output,
+        preset,
+        cookies,
+        cookies_from_browser,
+        dry_run,
+        no_archive,
+        profile_pic_only,
+        verbose,
+    } = args;
     let _ = verbose;
     // 1. Validate URL (trim, 2048, http/https)
     let validated = validate_url(&url)?;

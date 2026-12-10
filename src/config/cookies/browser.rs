@@ -374,7 +374,6 @@ fn chromium_candidate_keys(
 /// first 32 bytes really are the digest of this cookie's domain. That keeps
 /// legitimate values of 32 bytes or more intact, and surfaces a value moved
 /// between domains rather than silently accepting it.
-#[allow(dead_code)]
 fn strip_domain_hash<'a>(plaintext: &'a [u8], host_key: &str) -> &'a [u8] {
     use sha2::{Digest, Sha256};
     const DOMAIN_HASH_LEN: usize = 32;
@@ -396,7 +395,6 @@ fn strip_domain_hash<'a>(plaintext: &'a [u8], host_key: &str) -> &'a [u8] {
 /// `host_key` is the cookie's domain as stored in the database (`host_key`
 /// column verbatim, leading dot included) and is only used to verify the
 /// optional 32-byte prefix, so a wrong caller can never truncate a value.
-#[allow(dead_code)]
 fn decrypt_chromium_blob(blob: &[u8], key: &[u8; 16], host_key: &str) -> Option<String> {
     use aes::Aes128;
     use aes::cipher::{Array, BlockCipherDecrypt, KeyInit};

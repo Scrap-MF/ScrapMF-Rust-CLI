@@ -82,7 +82,6 @@ pub fn keyring_outside_namespace_for_doctor() -> bool {
 /// `DBUS_SESSION_BUS_ADDRESS` changes nothing — the socket is in the host
 /// namespace — so the keyring-free import path is offered first, and the chroot
 /// case is named explicitly instead of being lumped in with "no D-Bus".
-#[allow(dead_code)]
 pub(super) fn keyring_unreachable_error(display: &str) -> String {
     let cause = if keyring_outside_namespace() {
         format!(

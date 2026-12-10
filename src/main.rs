@@ -84,7 +84,7 @@ fn main() -> Result<()> {
             profile_pic_only,
         }) => {
             ensure_app_config();
-            commands::scrape::run(
+            commands::scrape::run(commands::scrape::ScrapeArgs {
                 url,
                 output,
                 preset,
@@ -93,8 +93,8 @@ fn main() -> Result<()> {
                 dry_run,
                 no_archive,
                 profile_pic_only,
-                cli.verbose,
-            )
+                verbose: cli.verbose,
+            })
             .context("scrape command failed")?;
         }
         Some(Commands::Config { command }) => {
