@@ -1,5 +1,6 @@
 //! Stable cookie API over storage, format, session and browser adapters.
 mod browser;
+pub(super) mod chromium;
 mod keyring;
 mod metadata;
 mod models;
@@ -8,6 +9,7 @@ mod profiles;
 mod session;
 
 pub use browser::*;
+pub use chromium::{capture_chromium, is_flatpak_browser};
 pub use keyring::{keyring_outside_namespace_for_doctor, resolve_dbus_address_for_doctor};
 pub use metadata::{
     SourceMeta, auto_profile_name, capture_predates_browser, domains_for_site, has_cookies_for,
