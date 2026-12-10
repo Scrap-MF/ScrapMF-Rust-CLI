@@ -13,10 +13,9 @@ use crate::config;
 mod cookie_flow;
 mod preview;
 mod report;
-use cookie_flow::{
-    apply_cookie_file_to_site, describe_cookie_source, distinct_sites, prompt_cookie_override,
-    should_ask_cookies,
-};
+use cookie_flow::{apply_cookie_file_to_site, distinct_sites, prompt_cookie_override};
+#[cfg(test)]
+use cookie_flow::{describe_cookie_source, should_ask_cookies};
 pub(super) use preview::preview_and_execute;
 use report::{format_job_outcome, integrity_report_lines, report_job_outcome};
 

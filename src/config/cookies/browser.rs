@@ -13,10 +13,9 @@
 use super::metadata::{domains_for_site, parse_source_metadata};
 #[cfg(test)]
 use super::profiles::{delete_profile_at, sanitize_name};
-use super::{
-    AUTO_PROFILE_PREFIX, StoredCookie, parse_netscape, profile_path, save_profile,
-    to_netscape_with_source,
-};
+#[cfg(test)]
+use super::{AUTO_PROFILE_PREFIX, parse_netscape};
+use super::{StoredCookie, profile_path, save_profile, to_netscape_with_source};
 #[cfg(test)]
 use super::{resolve_session, to_netscape};
 use std::path::{Path, PathBuf};
