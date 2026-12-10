@@ -2,6 +2,8 @@
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+    use crate::config::cookies::metadata::{auto_profile_name, capture_predates_browser, domains_for_site, instagram_account_for_channel, instagram_account_hint_file, parse_source_metadata, source_metadata_line};
+    use crate::config::cookies::profile_summary;
 
     const SAMPLE: &str = "# Netscape HTTP Cookie File\n\
 .instagram.com\tTRUE\t/\tTRUE\t4102444800\tsessionid\tabc123\n\
@@ -763,7 +765,6 @@ mod session_precedence_tests {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod ig_account_hint_tests {
-    use super::{instagram_account_for_channel, instagram_account_hint_file};
 
     #[test]
     fn reads_the_account_from_a_cookie_file() {
@@ -778,7 +779,7 @@ mod ig_account_hint_tests {
         )
         .expect("seed");
         assert_eq!(
-            instagram_account_hint_file(&p).as_deref(),
+            crate::config::cookies::metadata::instagram_account_hint_file(&p).as_deref(),
             Some("76493942756")
         );
     }
@@ -793,26 +794,26 @@ mod ig_account_hint_tests {
              .tiktok.com\tTRUE\t/\tTRUE\t1800000000\tsessionid\tabc\n",
         )
         .expect("seed");
-        assert_eq!(instagram_account_hint_file(&p), None);
+        assert_eq!(crate::config::cookies::metadata::instagram_account_hint_file(&p), None);
     }
 
     #[test]
     fn a_missing_profile_yields_nothing_rather_than_guessing() {
-        assert_eq!(instagram_account_for_channel("no-such-browser"), None);
+        assert_eq!(crate::config::cookies::metadata::instagram_account_for_channel("no-such-browser"), None);
     }
 
     /// A browser profile suffix is meaningless to the capture — it always reads
     /// the default profile — so it must not silently resolve to a different one.
     #[test]
     fn a_profile_suffix_resolves_to_nothing() {
-        assert_eq!(instagram_account_for_channel("brave:Profile 2"), None);
+        assert_eq!(crate::config::cookies::metadata::instagram_account_for_channel("brave:Profile 2"), None);
     }
 }
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod capture_staleness_tests {
-    use super::capture_predates_browser;
+    use crate::config::cookies::metadata::capture_predates_browser;
     use std::path::Path;
 
     #[test]
