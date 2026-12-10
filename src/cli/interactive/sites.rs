@@ -1,4 +1,4 @@
-#[path = "sites_cookie_profiles.rs"]
+#[path = "sites_cookie_profiles/mod.rs"]
 mod cookie_profiles;
 pub(super) fn manage_profiles() {
     cookie_profiles::manage_profiles();
