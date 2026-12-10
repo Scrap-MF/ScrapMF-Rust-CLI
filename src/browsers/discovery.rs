@@ -1,12 +1,14 @@
 use std::path::{Path, PathBuf};
 
-use super::{BrowserChannel, CookieDb, CHANNELS, is_populated_db};
+use super::{BrowserChannel, CHANNELS, CookieDb, is_populated_db};
 
 pub type Root = (PathBuf, &'static str);
 
 // Re-export registry helpers used by tests in this module.
 #[allow(unused_imports)]
-pub use super::{find_channel, resolve_channel, gallery_dl_browser_name, cookie_db_filename, chromium_channels};
+pub use super::{
+    chromium_channels, cookie_db_filename, find_channel, gallery_dl_browser_name, resolve_channel,
+};
 
 /// Config home, honouring `XDG_CONFIG_HOME`. This is what `dirs::config_dir`
 /// does; it is wrapped here so every caller agrees on the definition.
@@ -98,7 +100,6 @@ pub fn profile_roots(ch: &BrowserChannel) -> Vec<Root> {
 }
 
 #[cfg(windows)]
-
 #[cfg(windows)]
 fn windows_rel_dirs(ch: &BrowserChannel) -> &'static [&'static str] {
     match ch.id {
@@ -165,7 +166,6 @@ fn windows_install_dirs(ch: &BrowserChannel) -> Vec<PathBuf> {
 }
 
 #[cfg(windows)]
-
 #[cfg(windows)]
 fn windows_bin_candidates(ch: &BrowserChannel) -> &'static [&'static str] {
     match ch.id {

@@ -41,7 +41,10 @@ pub fn run(yes: bool) -> Result<()> {
         };
         output::print_info(&crate::i18n::tf(
             "setup_installed_gdl_version",
-            &[("installed", &installed_str), ("pin", &backend::gallery_dl_pin())],
+            &[
+                ("installed", &installed_str),
+                ("pin", &backend::gallery_dl_pin()),
+            ],
         ));
         output::print_info(&crate::i18n::tf(
             "setup_replacing_managed_copy",
@@ -560,7 +563,10 @@ mod tests {
     fn pip_command_string_matches_detected_prefix() {
         for c in detect_installers() {
             let mut cmd = c.argv_prefix.join(" ");
-            cmd.push_str(&format!(" install gallery-dl=={}", backend::gallery_dl_pin()));
+            cmd.push_str(&format!(
+                " install gallery-dl=={}",
+                backend::gallery_dl_pin()
+            ));
             assert!(cmd.starts_with(c.argv_prefix[0]));
             assert!(cmd.ends_with(&backend::gallery_dl_pin()));
             assert!(!cmd.contains(';'));

@@ -37,7 +37,9 @@ fn rejects_parent_traversal() {
     let stdout = String::from_utf8_lossy(&out.stdout);
     let combined = format!("{stdout}{stderr}");
     assert!(
-        combined.contains("..") || combined.contains("traversal") || combined.contains("not allowed"),
+        combined.contains("..")
+            || combined.contains("traversal")
+            || combined.contains("not allowed"),
         "expected traversal error, got: {combined}"
     );
 }

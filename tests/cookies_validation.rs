@@ -47,7 +47,8 @@ fn rejects_invalid_browser() {
     let stdout = String::from_utf8_lossy(&out.stdout);
     let combined = format!("{stdout}{stderr}");
     assert!(
-        combined.to_lowercase().contains("unsupported") || combined.to_lowercase().contains("browser"),
+        combined.to_lowercase().contains("unsupported")
+            || combined.to_lowercase().contains("browser"),
         "expected unsupported browser error, got: {combined}"
     );
 }

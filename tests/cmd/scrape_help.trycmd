@@ -10,6 +10,7 @@ Arguments:
 Options:
   -o, --output <PATH>                   Output directory (overrides site/global output)
   -v, --verbose...                      Increase verbosity (-v, -vv)
+      --json                            Emit machine-readable JSON output instead of human text
       --preset <NAME>                   Preset from presets/ (forces a site config)
       --cookies <FILE>                  Cookies file (Netscape cookies.txt)
       --cookies-from-browser <BROWSER>  Cookies from browser (e.g. firefox, brave, chrome)

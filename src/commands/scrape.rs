@@ -224,9 +224,7 @@ pub fn run(args: ScrapeArgs) -> Result<()> {
         let (checked, issues) =
             crate::application::integrity::verify_run(&paths, effective_output.as_deref());
         // Quality audit: resolution + codec of every verified media file
-        if !json
-            && let Some(summary) = crate::application::integrity::quality_summary(&paths)
-        {
+        if !json && let Some(summary) = crate::application::integrity::quality_summary(&paths) {
             crate::output::print_info(&summary);
         }
         if !json {

@@ -148,8 +148,12 @@ pub fn cloudflare_no_fallback_message() -> String {
     use crate::error_report::ErrorReport;
     ErrorReport::new("[scrapmf] bundled gallery-dl blocked by Cloudflare (403)")
         .cause("no system or Python backend available to fall back to")
-        .step("Run `scrapmf setup` to install the Python backend (modern OpenSSL, passes Cloudflare)")
-        .step("Install gallery-dl system-wide: `pipx install gallery-dl` or `pip install gallery-dl`")
+        .step(
+            "Run `scrapmf setup` to install the Python backend (modern OpenSSL, passes Cloudflare)",
+        )
+        .step(
+            "Install gallery-dl system-wide: `pipx install gallery-dl` or `pip install gallery-dl`",
+        )
         .step("Set SCRAPMF_GALLERY_DL=/path/to/gallery-dl to use a custom binary")
         .to_string()
 }
@@ -448,7 +452,9 @@ pub fn yt_dlp_executable() -> anyhow::Result<PathBuf> {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
-    use super::{GALLERY_DL_PIN, Source, Sources, drift_notice, extract_sha256_for, pick, use_python_backend};
+    use super::{
+        GALLERY_DL_PIN, Source, Sources, drift_notice, extract_sha256_for, pick, use_python_backend,
+    };
     use std::path::PathBuf;
 
     /// The whole reason this exists: a scrapmf release bumps the pin, the

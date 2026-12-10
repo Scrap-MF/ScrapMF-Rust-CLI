@@ -9,21 +9,11 @@ all-features = true
 [advisories]
 db-path = "~/.cargo/advisory-db"
 db-urls = ["https://github.com/rustsec/advisory-db"]
-git-fetch-with-cli = true
 yanked = "warn"
 # cargo-deny >= 0.18: these are scopes now, not severity levels
 unmaintained = "workspace"
 unsound = "workspace"
 ignore = [
-    # Consciously tolerated (migrated from audit.toml when cargo-audit was
-    # retired in favor of this single security gate):
-    # paste v1.0.15 is unmaintained (RUSTSEC-2024-0436). Pulled in
-    # transitively by ratatui 0.29; ratatui 0.30 dropped it but required a
-    # newer rustc at the time.
-    "RUSTSEC-2024-0436",
-    # lru 0.12 unsound findings, also transitive via ratatui 0.29.
-    "RUSTSEC-2026-0002",
-    "RUSTSEC-2026-0253",
     # RUSTSEC-2026-0459: SQLite <3.54.0 bundled in rusqlite 0.32. Attack
     # requires a crafted sibling -wal file; cookie DBs live in the user
     # profile and are not attacker-controlled in practice. Upgrade to rusqlite

@@ -8,7 +8,10 @@ use std::process::Command;
 fn dry_run_with_fake_backend_succeeds() {
     let xdg = temp_xdg();
     let backend_dir = temp_xdg();
-    let fake = fake_gallery_dl(backend_dir.path(), "echo \"https://example.com/file1.jpg\"\nexit 0");
+    let fake = fake_gallery_dl(
+        backend_dir.path(),
+        "echo \"https://example.com/file1.jpg\"\nexit 0",
+    );
 
     let out = Command::new(scrapmf_bin())
         .args(["scrape", "https://example.com/gallery", "--dry-run"])
@@ -30,10 +33,18 @@ fn dry_run_with_fake_backend_succeeds() {
 fn dry_run_json_emits_valid_json() {
     let xdg = temp_xdg();
     let backend_dir = temp_xdg();
-    let fake = fake_gallery_dl(backend_dir.path(), "echo \"https://example.com/file1.jpg\"\nexit 0");
+    let fake = fake_gallery_dl(
+        backend_dir.path(),
+        "echo \"https://example.com/file1.jpg\"\nexit 0",
+    );
 
     let out = Command::new(scrapmf_bin())
-        .args(["scrape", "https://example.com/gallery", "--dry-run", "--json"])
+        .args([
+            "scrape",
+            "https://example.com/gallery",
+            "--dry-run",
+            "--json",
+        ])
         .env("XDG_CONFIG_HOME", xdg.path())
         .env("SCRAPMF_NO_INIT", "1")
         .env("SCRAPMF_GALLERY_DL", &fake)

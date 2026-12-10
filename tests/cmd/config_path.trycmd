@@ -12,6 +12,7 @@ Commands:
 
 Options:
   -v, --verbose...  Increase verbosity (-v, -vv)
+      --json        Emit machine-readable JSON output instead of human text
   -h, --help        Print help
 
 ```

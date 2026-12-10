@@ -286,4 +286,3 @@ pub(crate) fn is_populated_db(path: &Path) -> bool {
             .map(|m| m.len() > 0)
             .unwrap_or(false)
 }
-

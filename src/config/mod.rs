@@ -66,8 +66,8 @@ pub fn resolve_site<'a>(
         .find(|(_, site)| site_matches(site, url))
 }
 
-use std::sync::{Arc, Mutex, OnceLock};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// Cached config entry, keyed by the config file path AND its mtime so that an
 /// external edit (or a test using a different XDG dir) invalidates it
@@ -131,9 +131,7 @@ pub fn load() -> anyhow::Result<Config> {
         return Ok((*cached.config).clone());
     }
     let cfg = load_inner()?;
-    if cache_on
-        && let Ok(mut guard) = config_cache().lock()
-    {
+    if cache_on && let Ok(mut guard) = config_cache().lock() {
         *guard = Some(CachedConfig {
             path,
             mtime: current_mtime,
