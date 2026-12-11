@@ -87,20 +87,46 @@ fn run_one_sub_scrape_impl(
     // Count posts lost to anti-bot JS challenges (rehydration exhausted).
     if dry_run {
         args.push(std::ffi::OsString::from("--get-urls"));
-        let first = crate::process::Executor::run_inherited_checked(&binary, &args);
-        if first.is_ok() {
+        let mut run_res: anyhow::Result<()> = Err(anyhow::anyhow!("uninitialized"));
+        let mut did_run = false;
+        if let Some(hooks) = hooks.as_deref_mut() {
+            let on_file = &mut hooks.on_file;
+            let on_log = &mut hooks.on_log;
+            run_res = crate::process::Executor::run_streaming(
+                &binary,
+                &args,
+                abort,
+                &mut |line| on_file(line),
+                &mut |line| on_log(line),
+            )
+            .map(|_| ())
+            .map_err(|e| anyhow::anyhow!(e));
+            did_run = true;
+        }
+        if !did_run {
+            run_res = crate::process::Executor::run_streaming(
+                &binary,
+                &args,
+                abort,
+                &mut |line| println!("{line}"),
+                &mut |line| eprintln!("{line}"),
+            )
+            .map(|_| ())
+            .map_err(|e| anyhow::anyhow!(e));
+        }
+        if run_res.is_ok() {
             return Ok(0);
         }
         if !is_threads
             && backend_override.is_none()
-            && let Err(e) = &first
+            && let Err(e) = &run_res
         {
             let msg = e.to_string();
             if is_edge_block(&msg)
                 && let Ok(bin_path) = crate::providers::gallery_dl::GalleryDl::binary()
                 && let Some(fb) = crate::application::backend::fallback_for(&bin_path)
             {
-                if let Some(hooks) = hooks {
+                if let Some(hooks) = hooks.as_deref_mut() {
                     let hf = &mut hooks.on_log;
                     hf(
                         "[scrapmf] bundled gallery-dl blocked by Cloudflare (403); retrying with system gallery-dl",
@@ -116,11 +142,38 @@ fn run_one_sub_scrape_impl(
                 crate::application::scraper::session::resolve_cookie_browser(&mut sub_req);
                 let mut args2 = p.build_args(&sub_req)?;
                 args2.push(std::ffi::OsString::from("--get-urls"));
-                crate::process::Executor::run_inherited_checked(&fb.to_string_lossy(), &args2)?;
+                let mut retry_res: anyhow::Result<()> = Err(anyhow::anyhow!("uninitialized"));
+                let mut retry_ran = false;
+                if let Some(hooks) = hooks.as_deref_mut() {
+                    let on_file = &mut hooks.on_file;
+                    let on_log = &mut hooks.on_log;
+                    retry_res = crate::process::Executor::run_streaming(
+                        &fb.to_string_lossy(),
+                        &args2,
+                        abort,
+                        &mut |line| on_file(line),
+                        &mut |line| on_log(line),
+                    )
+                    .map(|_| ())
+                    .map_err(|e| anyhow::anyhow!(e));
+                    retry_ran = true;
+                }
+                if !retry_ran {
+                    retry_res = crate::process::Executor::run_streaming(
+                        &fb.to_string_lossy(),
+                        &args2,
+                        abort,
+                        &mut |line| println!("{line}"),
+                        &mut |line| eprintln!("{line}"),
+                    )
+                    .map(|_| ())
+                    .map_err(|e| anyhow::anyhow!(e));
+                }
+                retry_res?;
                 return Ok(0);
             }
         }
-        first?;
+        run_res?;
         return Ok(0);
     }
 
@@ -152,9 +205,15 @@ fn run_one_sub_scrape_impl(
         did_run = true;
     }
     if !did_run {
-        run_res = crate::process::Executor::run_inherited_checked(&binary, &args)
-            .map(|_| ())
-            .map_err(|e| anyhow::anyhow!(e));
+        run_res = crate::process::Executor::run_streaming(
+            &binary,
+            &args,
+            abort,
+            &mut |line| println!("{line}"),
+            &mut |line| eprintln!("{line}"),
+        )
+        .map(|_| ())
+        .map_err(|e| anyhow::anyhow!(e));
     }
 
     if run_res.is_ok() {

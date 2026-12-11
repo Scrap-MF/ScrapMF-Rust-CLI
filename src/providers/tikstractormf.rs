@@ -139,7 +139,7 @@ impl Provider for Tikstractormf {
                 || extra == "--destination"
                 || extra == "--get-urls"
             {
-                if extra != "--force-ipv4" {
+                if extra != "--force-ipv4" && extra != "--get-urls" {
                     skip_next = true;
                 }
                 continue;

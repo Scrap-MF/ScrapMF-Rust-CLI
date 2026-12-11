@@ -358,9 +358,6 @@ pub fn run_dashboard<F, R>(
 where
     F: FnOnce() -> R,
 {
-    // Reset any stale abort request from a previous run
-    abort.store(false, Ordering::Relaxed);
-
     // Restore the terminal on panic so a crash does not leave the console
     // in raw mode / alternate screen (which makes text look garbled and
     // prevents Ctrl+C / Alt+F4 from working normally).
@@ -478,11 +475,12 @@ where
     // Finished: keep the dashboard up until Enter/Ctrl-C instead of kicking
     // the user back to the main menu.
     finished.store(true, Ordering::Relaxed);
-    while !exit_req.load(Ordering::Relaxed) {
+    while !exit_req.load(Ordering::Relaxed) && !crate::process::cancellation::received_signal() {
         std::thread::sleep(std::time::Duration::from_millis(33));
     }
 
     // Stop the render thread and wait for it before restoring the terminal
+    exit_req.store(true, Ordering::Relaxed);
     abort.store(true, Ordering::Relaxed);
     let _ = handle.join();
     drop(guard);

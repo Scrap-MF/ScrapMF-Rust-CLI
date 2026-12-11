@@ -179,13 +179,20 @@ pub(super) fn prompt_quick_scrape() {
             // wizard cannot drift from the CLI, profiles and tasks: a per-run
             // pick > a named profile > the site's cookies file > the single
             // global browser choice > a deprecated per-site field.
-            let (site_cookies_file, site_cookies_browser) = crate::config::cookies::resolve_session(
+            let session = crate::config::cookies::resolve_session(
                 site_cfg.as_ref().and_then(|s| s.cookie_profile.as_deref()),
                 None,
                 None,
                 cfg.general.cookies_from_browser.clone(),
                 site_cfg.as_ref(),
             );
+            let (site_cookies_file, site_cookies_browser) = match session {
+                Ok(session) => session,
+                Err(error) => {
+                    crate::output::print_error(&error.to_string());
+                    return;
+                }
+            };
             let rate_limit = site_cfg.as_ref().and_then(|s| s.rate_limit.clone());
             let archive = site_cfg.as_ref().and_then(|s| s.archive.clone());
             let extra_args = site_cfg

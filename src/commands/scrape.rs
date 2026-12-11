@@ -92,7 +92,8 @@ pub fn run(args: ScrapeArgs) -> Result<()> {
         cookies_from_browser.clone(),
         cfg.general.cookies_from_browser.clone(),
         resolved_site.as_ref().map(|(_, s)| &**s),
-    );
+    )
+    .context("resolve scrape session")?;
 
     // 4d. Build ScrapeRequest DTO (site > preset > CLI)
     let req = ScrapeRequest {
@@ -304,6 +305,9 @@ fn run_scrape(
     downloaded: &Arc<std::sync::Mutex<Vec<String>>>,
     json: bool,
 ) -> anyhow::Result<crate::application::scraper::ScrapeOutcome> {
+    let abort = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let _signals = crate::process::cancellation::CancellationSignals::register(abort.clone())
+        .context("install scrape cancellation handlers")?;
     if !json && !dry_run && std::io::IsTerminal::is_terminal(&std::io::stdout()) {
         // TTY: dashboard, single job, NO log panel per design. gallery-dl
         // lines are mirrored into a persistent run log instead — the
@@ -311,7 +315,6 @@ fn run_scrape(
         let state = Arc::new(std::sync::Mutex::new(crate::ui::DashboardState::new(vec![
             site_label.to_string(),
         ])));
-        let abort = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let state2 = state.clone();
         let downloaded2 = downloaded.clone();
         let (user, site) = match site_label.split_once(':') {
@@ -383,7 +386,6 @@ fn run_scrape(
         // integrity check and MediaScan narrowing have something to work on.
         // stdout/stderr are mirrored to the console to preserve the
         // inherited-output UX the old `scrape()` path provided.
-        let never = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let downloaded2 = downloaded.clone();
         let mut hooks = crate::application::scraper::ScrapeHooks {
             on_steps_plan: None,
@@ -403,7 +405,7 @@ fn run_scrape(
                 }
             }),
         };
-        crate::application::scraper::scrape_with_hooks(req, dry_run, Some(&mut hooks), &never)
+        crate::application::scraper::scrape_with_hooks(req, dry_run, Some(&mut hooks), &abort)
     }
 }
 

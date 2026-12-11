@@ -38,6 +38,15 @@ pub(super) fn execute_batch(requests: Vec<ScrapeJob>, cfg: &config::Config) -> S
     }
 
     let total = requests.len();
+    let abort = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let _signals = match crate::process::cancellation::CancellationSignals::register(abort.clone())
+    {
+        Ok(signals) => signals,
+        Err(error) => {
+            crate::output::print_error(&format!("cannot install cancellation handlers: {error}"));
+            return Step::Cancel;
+        }
+    };
 
     // TTY: batch runs inside the ratatui dashboard (alternate screen).
     if tty {
@@ -53,7 +62,6 @@ pub(super) fn execute_batch(requests: Vec<ScrapeJob>, cfg: &config::Config) -> S
         let state = Arc::new(std::sync::Mutex::new(crate::ui::DashboardState::new(
             labels,
         )));
-        let abort = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let mut was_cancelled = false;
         // Reports are collected during the run and printed AFTER the
         // dashboard closes: the alternate screen cannot be copied from, and
@@ -241,8 +249,11 @@ pub(super) fn execute_batch(requests: Vec<ScrapeJob>, cfg: &config::Config) -> S
             username,
             req.url
         );
-        let result = crate::application::scraper::scrape(&req, false);
+        let result = crate::application::scraper::scrape_with_hooks(&req, false, None, &abort);
         report_job_outcome(&result, &site, &username);
+        if result.as_ref().is_err_and(crate::error::is_aborted) {
+            return Step::Cancel;
+        }
         if result.is_ok() {
             let dir = crate::config::expand_output_dir(
                 req.output.as_ref().unwrap_or(&cfg.general.output_dir),

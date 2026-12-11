@@ -43,6 +43,7 @@ memchr = "2"
 tempfile = "3.27.0"
 hex = "0.4"
 fs2 = "0.4"
+signal-hook = { version = "0.3", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
 # Windows-only key recovery. Unix uses the native keyring/cookie adapters.

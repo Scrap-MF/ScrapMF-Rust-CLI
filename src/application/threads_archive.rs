@@ -1,10 +1,9 @@
-//! Bridge between scrapmf's download archive and the threads plugin's ledger.
+//! Bridge between scrapmf's download archive and plugin-native ledgers.
 //!
 //! gallery-dl keeps its own archive table and scrapmf mirrors it into
 //! `archive/<site>/<account>.jsonl` by seeding a disposable sqlite cache and
-//! draining it back. The threads plugin has no such table — it grew its own
-//! append-only ledger at `<dest>/.archive/dedup.jsonl`, keyed by
-//! `(post_id, index)`.
+//! draining it back. Threads/TikTok plugins keep their own append-only ledger
+//! at `<dest>/.archive/dedup.jsonl`, keyed by `(post_id, index)`.
 //!
 //! scrapmf stays the owner of the canonical record, so the two are bridged:
 //!
@@ -25,30 +24,26 @@ use std::io::{BufRead, BufWriter, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-/// Category prefix, matching gallery-dl's `"<category> <id>"` key shape so the
-/// JSONL stays uniform across providers.
-const CATEGORY: &str = "threads";
-
 /// Directory the plugin keeps its ledger in, relative to `--dest`.
 const LEDGER_DIR: &str = ".archive";
 const LEDGER_FILE: &str = "dedup.jsonl";
 
 /// Our archive key for one downloadable item.
 ///
-/// The plugin's granularity is `(post_id, index)` — a carousel post yields
-/// several files — so both halves are part of the key.
-pub fn key(post_id: &str, index: i64) -> String {
-    format!("{CATEGORY} {post_id}_{index}")
+/// The plugin's granularity is `(post_id, index)` — a post yields one or more
+/// files — so both halves are part of the key.
+pub fn key(category: &str, post_id: &str, index: i64) -> String {
+    format!("{category} {post_id}_{index}")
 }
 
 /// Inverse of [`key`].
 ///
 /// Splits on the first space only, so a post id that itself contains a space
 /// still round-trips. Returns `None` for a key belonging to another category,
-/// which is what keeps instagram archive entries out of a threads ledger.
-pub fn parse_key(k: &str) -> Option<(String, i64)> {
-    let (category, id) = k.split_once(' ')?;
-    if category != CATEGORY {
+/// which is what keeps archive entries from one provider out of another ledger.
+pub fn parse_key(category: &str, k: &str) -> Option<(String, i64)> {
+    let (found, id) = k.split_once(' ')?;
+    if found != category {
         return None;
     }
     // The id is `<post_id>_<index>`; the post id may contain underscores, so
@@ -66,17 +61,20 @@ pub fn ledger_path(dest: &Path) -> PathBuf {
 }
 
 /// Keys the plugin's ledger already holds, as scrapmf keys.
-fn existing_keys(ledger: &Path) -> HashSet<String> {
+fn existing_keys(category: &str, ledger: &Path) -> std::io::Result<HashSet<String>> {
     let mut out = HashSet::new();
-    let Ok(fh) = std::fs::File::open(ledger) else {
-        return out;
+    let fh = match std::fs::File::open(ledger) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(out),
+        Err(error) => return Err(error),
     };
-    for line in std::io::BufReader::new(fh).lines().map_while(Result::ok) {
+    for line in std::io::BufReader::new(fh).lines() {
+        let line = line?;
         if let Some(entry) = parse_ledger_line(&line) {
-            out.insert(key(&entry.0, entry.1));
+            out.insert(key(category, &entry.0, entry.1));
         }
     }
-    out
+    Ok(out)
 }
 
 /// `(post_id, index)` from one ledger line, or `None` if it is not ours to read.
@@ -97,14 +95,14 @@ fn parse_ledger_line(line: &str) -> Option<(String, i64)> {
 ///
 /// Returns how many lines were appended. Best-effort: a ledger that cannot be
 /// written only costs a re-download, never a failed scrape.
-pub fn inject(ledger: &Path, keys: &HashSet<String>) -> std::io::Result<usize> {
-    let present = existing_keys(ledger);
+pub fn inject(category: &str, ledger: &Path, keys: &HashSet<String>) -> std::io::Result<usize> {
+    let present = existing_keys(category, ledger)?;
     // Deduplicate in case several input keys collapse to the same (post_id, index).
     let mut seen = HashSet::new();
     let mut fresh: Vec<(String, i64)> = keys
         .iter()
-        .filter_map(|k| parse_key(k))
-        .filter(|(post_id, index)| !present.contains(&key(post_id, *index)))
+        .filter_map(|k| parse_key(category, k))
+        .filter(|(post_id, index)| !present.contains(&key(category, post_id, *index)))
         .filter(|pair| seen.insert(pair.clone()))
         .collect();
     if fresh.is_empty() {
@@ -145,14 +143,17 @@ pub fn inject(ledger: &Path, keys: &HashSet<String>) -> std::io::Result<usize> {
 ///
 /// Lines the plugin wrote carry `path` and `t`; lines scrapmf injected carry
 /// only `post_id` and `index`. Both are accepted, and anything else is skipped.
-pub fn drain(ledger: &Path) -> std::io::Result<HashSet<String>> {
+pub fn drain(category: &str, ledger: &Path) -> std::io::Result<HashSet<String>> {
     let mut out = HashSet::new();
-    let Ok(fh) = std::fs::File::open(ledger) else {
-        return Ok(out);
+    let fh = match std::fs::File::open(ledger) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(out),
+        Err(error) => return Err(error),
     };
-    for line in std::io::BufReader::new(fh).lines().map_while(Result::ok) {
+    for line in std::io::BufReader::new(fh).lines() {
+        let line = line?;
         if let Some((post_id, index)) = parse_ledger_line(&line) {
-            out.insert(key(&post_id, index));
+            out.insert(key(category, &post_id, index));
         }
     }
     Ok(out)
@@ -172,26 +173,32 @@ mod tests {
 
     #[test]
     fn key_round_trips_including_awkward_ids() {
-        assert_eq!(key("DPxyz", 1), "threads DPxyz_1");
-        assert_eq!(parse_key("threads DPxyz_1"), Some(("DPxyz".into(), 1)));
+        assert_eq!(key("threads", "DPxyz", 1), "threads DPxyz_1");
+        assert_eq!(
+            parse_key("threads", "threads DPxyz_1"),
+            Some(("DPxyz".into(), 1))
+        );
         // A post id with underscores must not be split at the wrong place.
         assert_eq!(
-            parse_key("threads my_user_profile_2"),
+            parse_key("threads", "threads my_user_profile_2"),
             Some(("my_user_profile".into(), 2))
         );
         // Nor at a space: only the first space separates the category.
-        assert_eq!(parse_key("threads odd id_3"), Some(("odd id".into(), 3)));
+        assert_eq!(
+            parse_key("threads", "threads odd id_3"),
+            Some(("odd id".into(), 3))
+        );
     }
 
     #[test]
     fn parse_key_refuses_other_categories_and_junk() {
         // This is what stops an instagram archive from being injected into a
         // threads ledger, where every entry would be a phantom download.
-        assert_eq!(parse_key("instagram 3182345678"), None);
-        assert_eq!(parse_key("threads"), None);
-        assert_eq!(parse_key("threads noindex"), None);
-        assert_eq!(parse_key("threads _1"), None);
-        assert_eq!(parse_key("threads abc_notanumber"), None);
+        assert_eq!(parse_key("threads", "instagram 3182345678"), None);
+        assert_eq!(parse_key("threads", "threads"), None);
+        assert_eq!(parse_key("threads", "threads noindex"), None);
+        assert_eq!(parse_key("threads", "threads _1"), None);
+        assert_eq!(parse_key("threads", "threads abc_notanumber"), None);
     }
 
     #[test]
@@ -211,8 +218,8 @@ mod tests {
             .map(|s| s.to_string())
             .collect();
 
-        assert_eq!(inject(&ledger, &known).unwrap(), 2);
-        let drained = drain(&ledger).unwrap();
+        assert_eq!(inject("threads", &ledger, &known).unwrap(), 2);
+        let drained = drain("threads", &ledger).unwrap();
         assert!(drained.contains("threads AAA_1"));
         assert!(drained.contains("threads BBB_2"));
     }
@@ -223,12 +230,12 @@ mod tests {
         let ledger = ledger_path(&dir);
         let known: HashSet<String> = ["threads AAA_1"].iter().map(|s| s.to_string()).collect();
 
-        assert_eq!(inject(&ledger, &known).unwrap(), 1);
+        assert_eq!(inject("threads", &ledger, &known).unwrap(), 1);
         // Re-injecting must not grow the ledger: the plugin dedups on load, but
         // an ever-growing file is a leak nobody notices until it matters.
-        assert_eq!(inject(&ledger, &known).unwrap(), 0);
-        assert_eq!(inject(&ledger, &known).unwrap(), 0);
-        assert_eq!(drain(&ledger).unwrap().len(), 1);
+        assert_eq!(inject("threads", &ledger, &known).unwrap(), 0);
+        assert_eq!(inject("threads", &ledger, &known).unwrap(), 0);
+        assert_eq!(drain("threads", &ledger).unwrap().len(), 1);
     }
 
     #[test]
@@ -251,7 +258,7 @@ mod tests {
         );
         std::fs::write(&ledger, body).unwrap();
 
-        let out = drain(&ledger).unwrap();
+        let out = drain("threads", &ledger).unwrap();
         assert_eq!(out.len(), 2, "AAA_1 and BBB_1 (index defaults to 1)");
         assert!(out.contains("threads AAA_1"));
         assert!(out.contains("threads BBB_1"));
@@ -266,7 +273,41 @@ mod tests {
         assert!(!ledger.exists());
 
         let known: HashSet<String> = ["threads AAA_1"].iter().map(|s| s.to_string()).collect();
-        assert_eq!(inject(&ledger, &known).unwrap(), 1);
+        assert_eq!(inject("threads", &ledger, &known).unwrap(), 1);
         assert!(ledger.exists());
+    }
+
+    #[test]
+    fn tiktok_category_round_trips_without_mixing_threads() {
+        let dir = tmp("tiktok-round-trip");
+        let ledger = ledger_path(&dir);
+        let known: HashSet<String> = ["tiktok 7123456789_1", "threads should_not_inject_1"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+
+        assert_eq!(inject("tiktok", &ledger, &known).unwrap(), 1);
+        let drained = drain("tiktok", &ledger).unwrap();
+        assert!(drained.contains("tiktok 7123456789_1"));
+        assert!(!drained.contains("threads should_not_inject_1"));
+    }
+
+    #[test]
+    fn drain_reports_read_errors_instead_of_treating_them_as_empty() {
+        let dir = tmp("drain-read-error");
+        let ledger = dir.join("dedup.jsonl");
+        std::fs::create_dir_all(&ledger).unwrap();
+        let err = drain("threads", &ledger).expect_err("must fail");
+        assert!(err.kind() != std::io::ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn inject_reports_read_errors_instead_of_seeding_blindly() {
+        let dir = tmp("inject-read-error");
+        let ledger = dir.join("dedup.jsonl");
+        std::fs::create_dir_all(&ledger).unwrap();
+        let known: HashSet<String> = ["threads AAA_1"].iter().map(|s| s.to_string()).collect();
+        let err = inject("threads", &ledger, &known).expect_err("must fail");
+        assert!(err.kind() != std::io::ErrorKind::NotFound);
     }
 }

@@ -69,13 +69,16 @@ pub fn resolve_site<'a>(
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
-/// Cached config entry, keyed by the config file path AND its mtime so that an
-/// external edit (or a test using a different XDG dir) invalidates it
-/// automatically instead of serving stale data.
+/// Cached config entry, keyed by the config file path and a fingerprint of
+/// layered inputs so that external edits/additions/removals invalidate it.
 #[derive(Clone)]
 struct CachedConfig {
     path: Option<std::path::PathBuf>,
-    mtime: Option<std::time::SystemTime>,
+    fingerprint: Vec<(
+        std::path::PathBuf,
+        Option<std::time::SystemTime>,
+        Option<u64>,
+    )>,
     config: Arc<Config>,
 }
 
@@ -110,23 +113,60 @@ pub fn set_cache_enabled_for_test(enabled: bool) {
     clear_cache();
 }
 
+fn collect_layer_fingerprint(
+    path: &std::path::Path,
+    out: &mut Vec<(
+        std::path::PathBuf,
+        Option<std::time::SystemTime>,
+        Option<u64>,
+    )>,
+) {
+    let meta = std::fs::metadata(path).ok();
+    let mtime = meta.as_ref().and_then(|m| m.modified().ok());
+    let len = meta.as_ref().map(|m| m.len());
+    let is_dir = meta.as_ref().is_some_and(|m| m.is_dir());
+    out.push((path.to_path_buf(), mtime, len));
+    if is_dir && let Ok(entries) = std::fs::read_dir(path) {
+        let mut entries: Vec<_> = entries.flatten().map(|e| e.path()).collect();
+        entries.sort();
+        for entry in entries {
+            collect_layer_fingerprint(&entry, out);
+        }
+    }
+}
+
+fn config_layers_fingerprint() -> Vec<(
+    std::path::PathBuf,
+    Option<std::time::SystemTime>,
+    Option<u64>,
+)> {
+    let mut out = Vec::new();
+    if let Some(p) = config_path() {
+        collect_layer_fingerprint(&p, &mut out);
+    }
+    for dir in [presets_dir(), sites_dir(), profiles_dir()]
+        .into_iter()
+        .flatten()
+    {
+        collect_layer_fingerprint(&dir, &mut out);
+    }
+    out
+}
+
 /// Load config from XDG `~/.config/scrapmf/config.toml` and presets from `presets/**/*.toml`.
 ///
-/// The cache is keyed by the config file path and its mtime: an external edit
-/// (or a different XDG dir) invalidates it automatically.
+/// The cache is keyed by the config file path and a fingerprint of layered
+/// inputs: an external edit/add/remove invalidates it automatically.
 pub fn load() -> anyhow::Result<Config> {
     let cache_on = CACHE_ENABLED.load(Ordering::Relaxed);
     let path = config_path();
-    let current_mtime = path
-        .as_ref()
-        .and_then(|p| std::fs::metadata(p).ok())
-        .and_then(|m| m.modified().ok());
+    let current_fingerprint = config_layers_fingerprint();
 
     if cache_on
         && let Ok(guard) = config_cache().lock()
         && let Some(cached) = guard.as_ref()
         && cached.path == path
-        && cached.mtime == current_mtime
+        && cached.fingerprint == current_fingerprint
     {
         return Ok((*cached.config).clone());
     }
@@ -134,7 +174,7 @@ pub fn load() -> anyhow::Result<Config> {
     if cache_on && let Ok(mut guard) = config_cache().lock() {
         *guard = Some(CachedConfig {
             path,
-            mtime: current_mtime,
+            fingerprint: current_fingerprint,
             config: Arc::new(cfg.clone()),
         });
     }

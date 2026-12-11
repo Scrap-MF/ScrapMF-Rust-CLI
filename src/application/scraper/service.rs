@@ -1,7 +1,9 @@
 //! Scrape orchestration and backend execution.
 #[cfg(test)]
 pub(super) use super::diagnostics::rate_limit_backoff_secs;
-use super::diagnostics::{FailureKind, classify_failure, is_threads_url, sub_url_label};
+use super::diagnostics::{
+    FailureKind, classify_failure, is_threads_url, is_tiktok_url, sub_url_label,
+};
 use super::finalization;
 use super::models::{ScrapeOutcome, ScrapeRequest};
 pub(super) use super::service_helpers::apply_sub_url_overrides;
@@ -16,6 +18,7 @@ pub(super) use super::validation::{
 };
 use super::validation::{validate_extra_args, validate_url};
 use crate::error::ScrapmfError;
+use anyhow::Context;
 
 /// Optional UI hooks so the presentation layer (indicatif/log panel) can
 /// observe progress without application knowing about any UI crate.
@@ -71,8 +74,9 @@ pub fn scrapmf_root(req: &ScrapeRequest) -> String {
 }
 
 pub fn scrape(req: &ScrapeRequest, dry_run: bool) -> anyhow::Result<ScrapeOutcome> {
-    let never = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    scrape_with_hooks(req, dry_run, None, &never)
+    let abort = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let _signals = crate::process::cancellation::CancellationSignals::register(abort.clone())?;
+    scrape_with_hooks(req, dry_run, None, &abort)
 }
 
 pub fn scrape_with_hooks(
@@ -116,7 +120,8 @@ pub fn scrape_with_hooks(
     let mut archive_keys: std::collections::HashSet<String> = Default::default();
     // (our entries JSONL, the store this provider was actually given)
     let mut archive_files: Option<(std::path::PathBuf, std::path::PathBuf)> = None;
-    let mut threads_ledger: Option<std::path::PathBuf> = None;
+    // Native plugin ledger (threads/tiktok): (category, ledger path).
+    let mut plugin_ledger: Option<(&'static str, std::path::PathBuf)> = None;
     // Private per-run caches cannot be unlinked/reseeded by another scrape.
     let archive_work = tempfile::TempDir::new()?;
     if !req.no_archive && req.archive.is_none() && !dry_run {
@@ -128,8 +133,16 @@ pub fn scrape_with_hooks(
             && let Some((site, account)) = archive::site_account_from_url(&req.url)
             && let Some(entries) = archive::entries_path(&site, &account)
         {
-            archive_keys = archive::load_keys(&entries).unwrap_or_default();
-            if is_threads_url(&req.url) {
+            archive_keys = archive::load_keys(&entries)
+                .with_context(|| format!("read download archive {}", entries.display()))?;
+            let plugin_category = if is_threads_url(&req.url) {
+                Some("threads")
+            } else if is_tiktok_url(&req.url) {
+                Some("tiktok")
+            } else {
+                None
+            };
+            if let Some(category) = plugin_category {
                 // The plugin resolves its ledger from `--dest`, so the dest has
                 // to be derived exactly as the provider derives it. Without an
                 // explicit output the plugin falls back to `dl` in the cwd,
@@ -137,21 +150,25 @@ pub fn scrape_with_hooks(
                 if let Some(out) = &req.output {
                     let dest = crate::config::expand_output_dir(out);
                     let ledger = crate::application::threads_archive::ledger_path(&dest);
-                    match crate::application::threads_archive::inject(&ledger, &archive_keys) {
+                    match crate::application::threads_archive::inject(
+                        category,
+                        &ledger,
+                        &archive_keys,
+                    ) {
                         Ok(n) => tracing::debug!(
-                            site = %site, account = %account,
+                            site = %site, account = %account, category,
                             keys = archive_keys.len(), injected = n,
-                            "threads ledger seeded from archive"
+                            "plugin ledger seeded from archive"
                         ),
                         Err(e) => tracing::warn!(
-                            error = %e,
-                            "could not seed the threads ledger — proceeding without dedup"
+                            error = %e, category,
+                            "could not seed the plugin ledger — proceeding without dedup"
                         ),
                     }
                     // Its presence is what makes the provider pass `--archive`.
                     req.archive = Some(ledger.clone());
                     archive_files = Some((entries, ledger.clone()));
-                    threads_ledger = Some(ledger);
+                    plugin_ledger = Some((category, ledger));
                 }
             } else {
                 let cache = archive_work.path().join("archive.sqlite");
@@ -272,14 +289,42 @@ pub fn scrape_with_hooks(
     }
     // Drain the store the provider actually wrote: keys gallery-dl inserted
     // this run become permanent JSONL entries, and for threads the plugin's
-    // ledger is read back the same way. Best-effort — a failure here must not
-    // fail the scrape.
-    if let Some((entries, store)) = archive_files {
-        finalization::persist_archive(&entries, &store, &archive_keys, threads_ledger.is_some());
+    // ledger is read back the same way. Failed merges retain a recovery store
+    // and must not be presented as a completely successful archive.
+    let mut archive_error = None;
+    if let Some((entries, store)) = archive_files
+        && let Err(error) = finalization::persist_archive(
+            &entries,
+            &store,
+            &archive_keys,
+            plugin_ledger.as_ref().map(|(category, _)| *category),
+        )
+    {
+        let recovery = if plugin_ledger.is_some() {
+            store
+        } else {
+            finalization::preserve_work(archive_work, &entries)
+        };
+        let message = format!(
+            "could not finalize download archive {}; recovery store retained at {}",
+            entries.display(),
+            recovery.display()
+        );
+        // Cancellation callers keep exit code 130, so report the recovery
+        // location here as well as carrying it in the returned error.
+        tracing::error!(error = %error, recovery = %recovery.display(), "{message}");
+        archive_error = Some(error.context(message));
     }
     // Finalization runs on success, failure and cancellation alike.
     if cancelled {
-        return Err(ScrapmfError::Aborted.into());
+        let error = anyhow::Error::new(ScrapmfError::Aborted);
+        return Err(match archive_error {
+            Some(archive_error) => error.context(format!("{archive_error:#}")),
+            None => error,
+        });
+    }
+    if let Some(error) = archive_error {
+        return Err(error);
     }
     ensure_success(&outcome)?;
     Ok(outcome)

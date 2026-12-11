@@ -331,13 +331,20 @@ pub(super) fn prompt_scrape_as_profile() {
                     .as_deref()
                     .or(profile.cookie_profile.as_deref())
                     .or(site_cfg.as_ref().and_then(|s| s.cookie_profile.as_deref()));
-                let (cookies_file, cookies_from_browser) = crate::config::cookies::resolve_session(
+                let session = crate::config::cookies::resolve_session(
                     named,
                     cookies_file,
                     cookies_from_browser,
                     cfg.general.cookies_from_browser.clone(),
                     None,
                 );
+                let (cookies_file, cookies_from_browser) = match session {
+                    Ok(session) => session,
+                    Err(error) => {
+                        crate::output::print_error(&format!("{site_name}:{username}: {error}"));
+                        continue;
+                    }
+                };
                 // overrides per site from profile
                 let mut filename_template: Option<String> =
                     site_cfg.as_ref().and_then(|s| s.filename_template.clone());

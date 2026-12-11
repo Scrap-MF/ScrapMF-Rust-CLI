@@ -206,6 +206,9 @@ impl Executor {
         use std::sync::mpsc::sync_channel;
         use std::thread;
 
+        if abort.load(Ordering::Relaxed) {
+            return Err(ScrapmfError::Aborted);
+        }
         if Self::find_binary(binary).is_none() {
             return Err(ScrapmfError::BackendNotFound {
                 name: binary.to_string(),
@@ -415,6 +418,19 @@ impl Executor {
 mod tests {
     use super::Executor;
     use std::ffi::OsString;
+
+    #[test]
+    fn already_cancelled_streaming_does_not_resolve_or_spawn_a_backend() {
+        let abort = std::sync::atomic::AtomicBool::new(true);
+        let result = Executor::run_streaming(
+            "definitely-not-a-binary-12345",
+            &[],
+            &abort,
+            &mut |_| {},
+            &mut |_| {},
+        );
+        assert!(matches!(result, Err(crate::error::ScrapmfError::Aborted)));
+    }
 
     #[test]
     fn find_binary_existing() {

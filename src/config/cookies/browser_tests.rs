@@ -2,7 +2,9 @@
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
-    use crate::config::cookies::metadata::{domains_for_site, parse_source_metadata, source_metadata_line};
+    use crate::config::cookies::metadata::{
+        domains_for_site, parse_source_metadata, source_metadata_line,
+    };
 
     const SAMPLE: &str = "# Netscape HTTP Cookie File\n\
 .instagram.com\tTRUE\t/\tTRUE\t4102444800\tsessionid\tabc123\n\
@@ -647,42 +649,35 @@ mod session_precedence_tests {
             Some("firefox".into()),
             Some("brave-origin".into()),
             Some(&site),
-        );
+        )
+        .expect("session");
         assert_eq!(b.as_deref(), Some("firefox"));
     }
 
-    /// A named profile outranks the browser, and clears it: sending a named
-    /// session alongside browser cookies would present two identities at once.
+    /// An explicit per-run browser can override a configured profile.
     #[test]
-    fn named_profile_wins_and_clears_browser() {
-        let dir = tempfile::TempDir::new().expect("tempdir");
-        let name = format!("test-profile-{}", std::process::id());
-        let p = dir.path().join(format!("{name}.txt"));
-        std::fs::write(&p, "").expect("seed");
-
-        // Point the profile lookup at our temp dir via the real cookies dir is
-        // not possible here, so assert the clearing rule with a name that does
-        // not resolve: it must fall through, not fabricate a browser.
+    fn explicit_browser_overrides_configured_profile() {
         let (file, browser) = resolve_session(
             Some("definitely-missing-profile"),
             None,
             Some("firefox".into()),
             Some("brave-origin".into()),
             None,
-        );
+        )
+        .expect("explicit browser");
         assert!(file.is_none(), "a missing profile must not invent a file");
         assert_eq!(
             browser.as_deref(),
             Some("firefox"),
-            "a missing profile falls through to the browser, not to nothing"
+            "an explicit browser overrides the configured profile"
         );
-        let _ = p;
     }
 
     /// The new global setting applies when nothing more specific is set.
     #[test]
     fn global_applies_when_nothing_more_specific() {
-        let (file, browser) = resolve_session(None, None, None, Some("brave-origin".into()), None);
+        let (file, browser) =
+            resolve_session(None, None, None, Some("brave-origin".into()), None).expect("session");
         assert!(file.is_none());
         assert_eq!(browser.as_deref(), Some("brave-origin"));
     }
@@ -696,7 +691,8 @@ mod session_precedence_tests {
             ..Default::default()
         };
         let (file, browser) =
-            resolve_session(None, None, None, Some("brave-origin".into()), Some(&site));
+            resolve_session(None, None, None, Some("brave-origin".into()), Some(&site))
+                .expect("session");
         assert_eq!(
             file.as_deref(),
             Some(std::path::Path::new("/tmp/whatever.txt"))
@@ -719,7 +715,8 @@ mod session_precedence_tests {
             None,
             None,
             Some(&site),
-        );
+        )
+        .expect("session");
         assert_eq!(
             file.as_deref(),
             Some(std::path::Path::new("/tmp/explicit.txt"))
@@ -736,14 +733,15 @@ mod session_precedence_tests {
     #[test]
     fn deprecated_site_field_is_a_last_resort() {
         let site = site_with_browser(Some("brave"));
-        let (_f, b) = resolve_session(None, None, None, Some("brave-origin".into()), Some(&site));
+        let (_f, b) = resolve_session(None, None, None, Some("brave-origin".into()), Some(&site))
+            .expect("session");
         assert_eq!(
             b.as_deref(),
             Some("brave-origin"),
             "the global setting outranks a stale per-site field"
         );
 
-        let (_f, b2) = resolve_session(None, None, None, None, Some(&site));
+        let (_f, b2) = resolve_session(None, None, None, None, Some(&site)).expect("session");
         assert_eq!(
             b2.as_deref(),
             Some("brave"),
@@ -755,7 +753,7 @@ mod session_precedence_tests {
     /// a browser is what produced the wrong-profile bug.
     #[test]
     fn nothing_configured_means_anonymous() {
-        let (file, browser) = resolve_session(None, None, None, None, None);
+        let (file, browser) = resolve_session(None, None, None, None, None).expect("session");
         assert!(file.is_none());
         assert!(browser.is_none(), "must not invent a browser");
     }
@@ -793,19 +791,28 @@ mod ig_account_hint_tests {
              .tiktok.com\tTRUE\t/\tTRUE\t1800000000\tsessionid\tabc\n",
         )
         .expect("seed");
-        assert_eq!(crate::config::cookies::metadata::instagram_account_hint_file(&p), None);
+        assert_eq!(
+            crate::config::cookies::metadata::instagram_account_hint_file(&p),
+            None
+        );
     }
 
     #[test]
     fn a_missing_profile_yields_nothing_rather_than_guessing() {
-        assert_eq!(crate::config::cookies::metadata::instagram_account_for_channel("no-such-browser"), None);
+        assert_eq!(
+            crate::config::cookies::metadata::instagram_account_for_channel("no-such-browser"),
+            None
+        );
     }
 
     /// A browser profile suffix is meaningless to the capture — it always reads
     /// the default profile — so it must not silently resolve to a different one.
     #[test]
     fn a_profile_suffix_resolves_to_nothing() {
-        assert_eq!(crate::config::cookies::metadata::instagram_account_for_channel("brave:Profile 2"), None);
+        assert_eq!(
+            crate::config::cookies::metadata::instagram_account_for_channel("brave:Profile 2"),
+            None
+        );
     }
 }
 

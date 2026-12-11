@@ -79,9 +79,9 @@ pub fn run(yes: bool) -> Result<()> {
 
     // Also ensure the managed (pinned) yt-dlp backend is present so gallery-dl's
     // ytdl fallback never depends on a system-wide yt-dlp.
-    let _ = install_yt_dlp_managed(yes);
+    let ytdlp_result = install_yt_dlp_managed(yes);
 
-    gd_result
+    gd_result.and(ytdlp_result)
 }
 
 /// One candidate installer for the pinned gallery-dl on non-x86_64 hosts.
@@ -304,10 +304,45 @@ fn install_managed_venv(yes: bool) -> Result<()> {
 
     if venv_gdl.is_file() {
         let installed = installed_version(&venv_gdl);
-        if installed.as_deref() == Some(&backend::gallery_dl_pin()) {
+        let yt_installed = installed_yt_dlp_version(&venv);
+        if installed.as_deref() == Some(&backend::gallery_dl_pin())
+            && yt_installed.as_deref() == Some(backend::YT_DLP_PIN)
+        {
             output::print_success(&crate::i18n::tf(
                 "setup_managed_venv_already_installed",
                 &[("path", &venv_gdl.display().to_string())],
+            ));
+            return Ok(());
+        }
+        if installed.as_deref() == Some(&backend::gallery_dl_pin()) {
+            // gallery-dl is fine; only the pinned yt-dlp is missing/mismatched.
+            output::print_info(&crate::i18n::tf(
+                "setup_installing_ytdlp",
+                &[("pin", backend::YT_DLP_PIN)],
+            ));
+            if !yes && !confirm("Install pinned yt-dlp into the managed venv now?") {
+                println!("{}", crate::i18n::t("cancelled"));
+                return Ok(());
+            }
+            let status = std::process::Command::new(&venv_python)
+                .args([
+                    "-m",
+                    "pip",
+                    "install",
+                    "--quiet",
+                    &format!("yt-dlp=={}", backend::YT_DLP_PIN),
+                ])
+                .status()
+                .with_context(|| format!("pip install yt-dlp in {}", venv.display()))?;
+            if !status.success() {
+                anyhow::bail!("{}", crate::i18n::t("setup_failed_install_venv"));
+            }
+            output::print_success(&crate::i18n::tf(
+                "setup_managed_gdl_ready",
+                &[
+                    ("pin", &backend::gallery_dl_pin()),
+                    ("path", &venv_gdl.display().to_string()),
+                ],
             ));
             return Ok(());
         }
@@ -368,7 +403,7 @@ fn install_managed_venv(yes: bool) -> Result<()> {
     // stories/reels, etc.). Installing it into the same venv makes
     // `import yt_dlp` succeed instead of printing
     // "[downloader.ytdl][error] Cannot import yt-dlp or youtube-dl".
-    install_args.push("yt-dlp".to_string());
+    install_args.push(format!("yt-dlp=={}", backend::YT_DLP_PIN));
     let status = std::process::Command::new(&venv_python)
         .args(&install_args)
         .status()
@@ -388,6 +423,28 @@ fn install_managed_venv(yes: bool) -> Result<()> {
     Ok(())
 }
 
+fn yt_dlp_binary_is_current(path: &Path) -> bool {
+    installed_version(path).as_deref() == Some(crate::application::backend::YT_DLP_PIN)
+}
+
+fn verify_downloaded_yt_dlp(asset_path: &Path, sums_text: &str, asset: &str) -> Result<()> {
+    let expected = crate::application::backend::extract_sha256_for(sums_text, asset)
+        .ok_or_else(|| anyhow::anyhow!("missing SHA256 for {asset} in yt-dlp release checksums"))?;
+    let actual = sha256_file(asset_path)?;
+    if actual != expected {
+        anyhow::bail!("yt-dlp checksum mismatch for {asset}: expected {expected}, got {actual}");
+    }
+    let installed = installed_version(asset_path);
+    if installed.as_deref() != Some(crate::application::backend::YT_DLP_PIN) {
+        anyhow::bail!(
+            "downloaded yt-dlp version mismatch: expected {}, got {}",
+            crate::application::backend::YT_DLP_PIN,
+            installed.unwrap_or_else(|| "unreadable".to_string())
+        );
+    }
+    Ok(())
+}
+
 /// Install the pinned yt-dlp standalone binary into the managed dir.
 fn install_yt_dlp_managed(yes: bool) -> Result<()> {
     use crate::application::backend;
@@ -397,14 +454,28 @@ fn install_yt_dlp_managed(yes: bool) -> Result<()> {
     let asset = backend::yt_dlp_asset();
     let target = dir.join(asset);
     if target.is_file() {
-        // Already present — keep it (pinned by scrapmf release).
-        output::print_success(&crate::i18n::tf(
-            "setup_ytdlp_already_installed",
-            &[("path", &target.display().to_string())],
+        if yt_dlp_binary_is_current(&target) {
+            output::print_success(&crate::i18n::tf(
+                "setup_ytdlp_already_installed",
+                &[("path", &target.display().to_string())],
+            ));
+            return Ok(());
+        }
+        let installed = installed_version(&target);
+        output::print_info(&crate::i18n::tf(
+            "setup_installed_gdl_version",
+            &[
+                (
+                    "installed",
+                    &installed.unwrap_or_else(|| "unreadable".to_string()),
+                ),
+                ("pin", backend::YT_DLP_PIN),
+            ],
         ));
-        return Ok(());
+        // Obsolete or unreadable managed binary: replace it below.
     }
     let url = format!("{}/{}", backend::yt_dlp_release_base_url(), asset);
+    let sums_url = format!("{}/SHA2-256SUMS", backend::yt_dlp_release_base_url());
     println!(
         "{}",
         crate::i18n::tf("setup_installing_ytdlp", &[("pin", backend::YT_DLP_PIN)])
@@ -422,8 +493,17 @@ fn install_yt_dlp_managed(yes: bool) -> Result<()> {
     std::fs::create_dir_all(&work)?;
     crate::config::restrict_perms(&work, true);
     let asset_path = work.join(asset);
+    let sums_path = work.join("SHA2-256SUMS");
     fetch(&asset_path, &url)?;
+    fetch(&sums_path, &sums_url)?;
+    let sums = std::fs::read_to_string(&sums_path)
+        .with_context(|| format!("read {}", sums_path.display()))?;
     make_executable(&asset_path)?;
+    verify_downloaded_yt_dlp(&asset_path, &sums, asset)?;
+    if target.exists() {
+        std::fs::remove_file(&target)
+            .with_context(|| format!("remove obsolete {}", target.display()))?;
+    }
     std::fs::rename(&asset_path, &target)
         .with_context(|| format!("move into {}", target.display()))?;
     let _ = std::fs::remove_dir_all(&work);
@@ -452,6 +532,16 @@ fn installed_version(path: &Path) -> Option<String> {
     token
         .starts_with(|c: char| c.is_ascii_digit())
         .then_some(token)
+}
+
+/// Version reported by the yt-dlp binary inside a managed venv.
+fn installed_yt_dlp_version(venv: &Path) -> Option<String> {
+    let bin = if cfg!(windows) {
+        venv.join("Scripts").join("yt-dlp.exe")
+    } else {
+        venv.join("bin").join("yt-dlp")
+    };
+    installed_version(&bin)
 }
 
 /// First-run interactive offer: called from main before entering interactive
@@ -502,6 +592,14 @@ fn fetch(dest: &Path, url: &str) -> Result<()> {
     Ok(())
 }
 
+fn sha256_file(path: &Path) -> Result<String> {
+    use sha2::Digest as _;
+    let bytes = std::fs::read(path).with_context(|| format!("read {}", path.display()))?;
+    let mut hasher = sha2::Sha256::new();
+    hasher.update(&bytes);
+    Ok(format!("{:x}", hasher.finalize()))
+}
+
 /// Compute SHA-256 in Rust — no external tools needed, works on Windows too.
 fn make_executable(path: &Path) -> Result<()> {
     #[cfg(unix)]
@@ -536,6 +634,7 @@ fn confirm(question: &str) -> bool {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
 
@@ -571,5 +670,141 @@ mod tests {
             assert!(cmd.ends_with(&backend::gallery_dl_pin()));
             assert!(!cmd.contains(';'));
         }
+    }
+
+    #[test]
+    fn sha256_file_matches_known_digest() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("asset.bin");
+        std::fs::write(&path, b"scrapmf").expect("write");
+        let digest = sha256_file(&path).expect("sha256");
+        let expected = format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest(b"scrapmf"));
+        assert_eq!(digest, expected);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn installed_yt_dlp_version_reads_venv_binary() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let bin_dir = dir.path().join("bin");
+        std::fs::create_dir_all(&bin_dir).expect("mkdir");
+        let bin = bin_dir.join("yt-dlp");
+        std::fs::write(&bin, "#!/bin/sh\necho 2026.10.26\n").expect("write");
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        assert_eq!(
+            installed_yt_dlp_version(dir.path()).as_deref(),
+            Some("2026.10.26")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn installed_yt_dlp_version_rejects_unreadable_binary() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        assert_eq!(installed_yt_dlp_version(dir.path()), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn yt_dlp_binary_is_current_rejects_obsolete_version() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let bin = dir.path().join("yt-dlp");
+        std::fs::write(&bin, "#!/bin/sh\necho 2020.01.01\n").expect("write");
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        assert!(!yt_dlp_binary_is_current(&bin));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn yt_dlp_binary_is_current_accepts_pin() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let bin = dir.path().join("yt-dlp");
+        std::fs::write(
+            &bin,
+            format!(
+                "#!/bin/sh\necho {}\n",
+                crate::application::backend::YT_DLP_PIN
+            ),
+        )
+        .expect("write");
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        assert!(yt_dlp_binary_is_current(&bin));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn verify_downloaded_yt_dlp_rejects_checksum_mismatch() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let bin = dir.path().join("yt-dlp");
+        std::fs::write(
+            &bin,
+            format!(
+                "#!/bin/sh\necho {}\n",
+                crate::application::backend::YT_DLP_PIN
+            ),
+        )
+        .expect("write");
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        let sums = format!("{}  yt-dlp\n", "0".repeat(64));
+        let err = verify_downloaded_yt_dlp(&bin, &sums, "yt-dlp").expect_err("must fail");
+        assert!(err.to_string().contains("checksum mismatch"), "{err}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn verify_downloaded_yt_dlp_rejects_missing_checksum_entry() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let bin = dir.path().join("yt-dlp");
+        std::fs::write(
+            &bin,
+            format!(
+                "#!/bin/sh\necho {}\n",
+                crate::application::backend::YT_DLP_PIN
+            ),
+        )
+        .expect("write");
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        let err = verify_downloaded_yt_dlp(&bin, "not-a-checksum-line\n", "yt-dlp")
+            .expect_err("must fail");
+        assert!(err.to_string().contains("missing SHA256"), "{err}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn verify_downloaded_yt_dlp_rejects_version_mismatch() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let bin = dir.path().join("yt-dlp");
+        std::fs::write(&bin, "#!/bin/sh\necho 2020.01.01\n").expect("write");
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        let digest = sha256_file(&bin).expect("digest");
+        let sums = format!("{digest}  yt-dlp\n");
+        let err = verify_downloaded_yt_dlp(&bin, &sums, "yt-dlp").expect_err("must fail");
+        assert!(err.to_string().contains("version mismatch"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn verify_downloaded_yt_dlp_accepts_matching_checksum_and_pin() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let bin = dir.path().join("yt-dlp");
+        std::fs::write(
+            &bin,
+            format!(
+                "#!/bin/sh\necho {}\n",
+                crate::application::backend::YT_DLP_PIN
+            ),
+        )
+        .expect("write");
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        let digest = sha256_file(&bin).expect("digest");
+        let sums = format!("{digest}  yt-dlp\n");
+        verify_downloaded_yt_dlp(&bin, &sums, "yt-dlp").expect("must pass");
     }
 }

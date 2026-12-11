@@ -13,16 +13,17 @@
 //! `t` is a unix timestamp of first download. Extra fields may be added later
 //! without breaking readers (unknown fields are ignored on load).
 //!
-//! Working cache (disposable): `$XDG_DATA_HOME/scrapmf/cache/archive/<site>/<account>.sqlite`
+//! Working cache: private per-run temporary SQLite database
 //! with gallery-dl's schema (`CREATE TABLE archive (entry TEXT PRIMARY KEY)`,
 //! column renamed from `file` to `entry` in newer gallery-dl versions; see
 //! `gallery_dl/archive.py` of v1.32.17).
 //! Before each scrape we seed it with our known keys; after each scrape we
 //! drain rows gallery-dl inserted and append them to the JSONL. The cache is
-//! regenerable garbage — deleting it only costs one re-seed.
+//! disposable only after its completed keys have been consolidated. Failed
+//! merges retain a recovery copy rather than discarding completed downloads.
 
 use std::collections::HashSet;
-use std::io::{BufRead, BufWriter, Write};
+use std::io::{BufRead, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 /// Canonical JSONL entry. Unknown extra fields in stored lines are ignored.
@@ -86,19 +87,29 @@ fn parse_line(line: &str) -> Option<Entry> {
 
 /// Load all keys recorded for this scope. Missing file → empty set.
 pub fn load_keys(path: &Path) -> std::io::Result<HashSet<String>> {
-    let Ok(f) = std::fs::File::open(path) else {
-        return Ok(HashSet::new());
+    let f = match std::fs::File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(HashSet::new()),
+        Err(error) => return Err(error),
     };
     let mut out = HashSet::new();
-    for line in std::io::BufReader::new(f).lines() {
-        let line = line?;
-        let line = line.trim();
+    let mut reader = std::io::BufReader::new(f);
+    let mut bytes = Vec::new();
+    let mut line_number = 0;
+    while reader.read_until(b'\n', &mut bytes)? != 0 {
+        line_number += 1;
+        let line = bytes.trim_ascii();
         if line.is_empty() {
+            bytes.clear();
             continue;
         }
-        if let Some(e) = parse_line(line) {
+        if let Some(e) = std::str::from_utf8(line).ok().and_then(parse_line) {
             out.insert(e.k);
+        } else {
+            // Do not log raw records: archive keys reveal archived accounts.
+            tracing::warn!(path = %path.display(), line = line_number, "ignoring malformed archive record");
         }
+        bytes.clear();
     }
     Ok(out)
 }
@@ -142,16 +153,33 @@ pub fn append_entries(
     if fresh.is_empty() {
         return Ok(0);
     }
-    let f = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)?;
+    let mut options = std::fs::OpenOptions::new();
+    options.create(true).read(true).append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut f = options.open(path)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         let _ = f.set_permissions(std::fs::Permissions::from_mode(0o600));
     }
+    // A crash may leave a partial record or valid JSON without a newline.
+    // Preserve those bytes, but never concatenate the next entry onto them.
+    let needs_separator = if f.metadata()?.len() > 0 {
+        f.seek(SeekFrom::End(-1))?;
+        let mut last = [0];
+        f.read_exact(&mut last)?;
+        last[0] != b'\n'
+    } else {
+        false
+    };
     let mut w = BufWriter::new(&f);
+    if needs_separator {
+        w.write_all(b"\n")?;
+    }
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
@@ -169,6 +197,7 @@ pub fn append_entries(
         n += 1;
     }
     w.flush()?;
+    f.sync_all()?;
     Ok(n)
 }
 
@@ -227,6 +256,56 @@ pub fn drain_cache(path: &Path) -> anyhow::Result<HashSet<String>> {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn load_keys_reports_non_missing_open_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let parent = dir.path().join("not-a-directory");
+        std::fs::write(&parent, "blocked").unwrap();
+        assert!(load_keys(&parent.join("archive.jsonl")).is_err());
+    }
+
+    #[test]
+    fn load_keys_reports_directory_instead_of_empty_history() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(load_keys(dir.path()).is_err());
+    }
+
+    #[test]
+    fn append_after_partial_json_preserves_completed_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("archive.jsonl");
+        let original = "{\"k\":\"instagram first\",\"t\":1}\n{\"k\":\"interrupted";
+        std::fs::write(&path, original).unwrap();
+        append_entries(&path, &HashSet::new(), ["instagram second".into()]).unwrap();
+        assert_eq!(
+            load_keys(&path).unwrap(),
+            HashSet::from(["instagram first".into(), "instagram second".into()])
+        );
+        assert!(std::fs::read_to_string(path).unwrap().starts_with(original));
+    }
+
+    #[test]
+    fn append_after_complete_json_without_newline_keeps_both_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("archive.jsonl");
+        std::fs::write(&path, "{\"k\":\"instagram first\",\"t\":1}").unwrap();
+        append_entries(&path, &HashSet::new(), ["instagram second".into()]).unwrap();
+        assert_eq!(load_keys(&path).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn interrupted_utf8_tail_does_not_hide_completed_records() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("archive.jsonl");
+        std::fs::write(
+            &path,
+            b"{\"k\":\"instagram first\",\"t\":1}\n{\"k\":\"\xe2\x82",
+        )
+        .unwrap();
+        append_entries(&path, &HashSet::new(), ["instagram second".into()]).unwrap();
+        assert_eq!(load_keys(&path).unwrap().len(), 2);
+    }
 
     #[test]
     fn concurrent_merges_do_not_duplicate_or_lose_entries() {
