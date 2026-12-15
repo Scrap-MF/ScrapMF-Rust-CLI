@@ -170,8 +170,9 @@ pub(super) fn ensure_success(outcome: &ScrapeOutcome) -> anyhow::Result<()> {
         .cloned()
         .collect::<Vec<_>>()
         .join("; ");
-    anyhow::bail!(
-        "{}",
-        crate::i18n::tf("scraper_scrape_failed", &[("details", &details)])
-    );
+    Err(super::models::ScrapeFailure {
+        outcome: outcome.clone(),
+        message: crate::i18n::tf("scraper_scrape_failed", &[("details", &details)]),
+    }
+    .into())
 }

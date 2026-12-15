@@ -77,7 +77,10 @@ pub(super) fn chromium_candidate_passwords(
             if let Some(addr) = crate::config::cookies::keyring::resolve_dbus_address() {
                 cmd.env("DBUS_SESSION_BUS_ADDRESS", addr);
             }
-            let Ok(output) = cmd.output() else {
+            let Ok(output) = crate::process::Executor::capture_with_policy(
+                &mut cmd,
+                crate::process::ProcessLimits::probe(),
+            ) else {
                 break;
             };
             if !output.status.success() {
@@ -110,8 +113,10 @@ pub(super) fn chromium_candidate_passwords(
     {
         let mut cmd = std::process::Command::new("security");
         cmd.args(["find-generic-password", "-s", kwallet_key, "-w"]);
-        if let Ok(output) = cmd.output()
-            && output.status.success()
+        if let Ok(output) = crate::process::Executor::capture_with_policy(
+            &mut cmd,
+            crate::process::ProcessLimits::probe(),
+        ) && output.status.success()
         {
             let secret = String::from_utf8_lossy(&output.stdout).trim().to_string();
             if !secret.is_empty() && !out.contains(&secret) {
@@ -349,12 +354,14 @@ if __name__ == '__main__':
     main()
 "#;
 
-    let output = std::process::Command::new(&python)
-        .arg("-c")
-        .arg(ps)
-        .arg(local_state_path)
-        .output()
-        .map_err(|e| format!("failed to run Python ({}): {e}", python.display()))?;
+    let output = crate::process::Executor::capture_with_policy(
+        std::process::Command::new(&python)
+            .arg("-c")
+            .arg(ps)
+            .arg(local_state_path),
+        crate::process::ProcessLimits::probe(),
+    )
+    .map_err(|e| format!("failed to run Python ({}): {e}", python.display()))?;
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);

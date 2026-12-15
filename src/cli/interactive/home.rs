@@ -14,23 +14,36 @@ pub(crate) enum Action {
     Scrape,
     Configuration,
     Plugins,
+    Setup,
     Doctor,
     Exit,
 }
 
 fn entries() -> Vec<(Action, String)> {
-    vec![
+    entries_for(crate::commands::setup::setup_needed())
+}
+
+fn entries_for(show_setup: bool) -> Vec<(Action, String)> {
+    let mut items = vec![
         (Action::Scrape, crate::i18n::t("download_content")),
         (Action::Configuration, crate::i18n::t("configuration")),
         (Action::Plugins, crate::i18n::t("plugins")),
-        (Action::Doctor, crate::i18n::t("doctor")),
-        (Action::Exit, crate::i18n::t("exit")),
-    ]
+    ];
+    if show_setup {
+        items.push((Action::Setup, crate::i18n::t("setup_menu")));
+    }
+    items.push((Action::Doctor, crate::i18n::t("doctor")));
+    items.push((Action::Exit, crate::i18n::t("exit")));
+    items
+}
+
+fn action_of_for(entries: &[(Action, String)], idx: usize) -> Action {
+    entries[idx.min(entries.len() - 1)].0
 }
 
 fn action_of(idx: usize) -> Action {
     let e = entries();
-    e[idx.min(e.len() - 1)].0
+    action_of_for(&e, idx)
 }
 
 /// Detail lines for the right pane. Live data where it is cheap.
@@ -111,6 +124,11 @@ fn detail_lines(action: Action) -> Vec<String> {
             }
             lines
         }
+        Action::Setup => vec![
+            crate::i18n::t("setup_menu_detail").to_string(),
+            String::new(),
+            crate::i18n::t("setup_welcome_detail").to_string(),
+        ],
         Action::Doctor => vec![
             crate::i18n::t("health_check").to_string(),
             String::new(),
@@ -146,16 +164,23 @@ mod tests {
 
     #[test]
     fn entries_are_stable_and_complete() {
-        let e = entries();
-        assert_eq!(e.len(), 5);
+        let e = entries_for(true);
+        assert_eq!(e.len(), 6);
         assert_eq!(e[0].1, crate::i18n::t("download_content"));
+        assert_eq!(e[3].1, crate::i18n::t("setup_menu"));
         assert_eq!(e.last().unwrap().1, crate::i18n::t("exit"));
+
+        let ready = entries_for(false);
+        assert_eq!(ready.len(), 5);
+        assert!(ready.iter().all(|(a, _)| *a != Action::Setup));
+        assert_eq!(ready.last().unwrap().1, crate::i18n::t("exit"));
     }
 
     #[test]
     fn action_of_clamps_index() {
-        assert_eq!(action_of(0), Action::Scrape);
-        assert_eq!(action_of(99), Action::Exit);
+        let e = entries_for(false);
+        assert_eq!(action_of_for(&e, 0), Action::Scrape);
+        assert_eq!(action_of_for(&e, 99), Action::Exit);
     }
 
     #[test]
@@ -164,6 +189,7 @@ mod tests {
             Action::Scrape,
             Action::Configuration,
             Action::Plugins,
+            Action::Setup,
             Action::Doctor,
             Action::Exit,
         ] {
@@ -174,7 +200,12 @@ mod tests {
     #[test]
     fn pick_maps_index_to_action() {
         // pick() itself needs a TTY; verify the mapping helper instead.
-        assert_eq!(action_of(1), Action::Configuration);
-        assert_eq!(action_of(3), Action::Doctor);
+        let e = entries_for(true);
+        assert_eq!(action_of_for(&e, 1), Action::Configuration);
+        assert_eq!(action_of_for(&e, 3), Action::Setup);
+        assert_eq!(action_of_for(&e, 4), Action::Doctor);
+
+        let ready = entries_for(false);
+        assert_eq!(action_of_for(&ready, 3), Action::Doctor);
     }
 }

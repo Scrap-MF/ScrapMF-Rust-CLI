@@ -20,18 +20,6 @@ pub struct CheckLine {
     pub text: String,
 }
 
-/// Report on every `sites/*.toml`.
-///
-/// Nothing else in the program looks at these after they are written. A file
-/// the user edited into an unparseable state is skipped by every migration
-/// (rebuilding it from defaults would erase it) and then quietly ignored, so
-/// the downloads that depend on it fail with no explanation anywhere. This is
-/// the only place that surfaces it.
-///
-/// A site file that will not parse is also the one input that could once take
-/// the user's settings with it, so the parse error is shown verbatim: the
-/// common causes are a type typo in `[rate_limit]` (`sleep = 3` where a string
-/// is expected) and a missing quote.
 /// How many days ago a channel's cookie database was last written, if found.
 ///
 /// A profile directory left behind by an uninstalled browser keeps its database
@@ -87,7 +75,7 @@ fn site_configs_in(dir: &std::path::Path, ok: &mut bool) -> Vec<CheckLine> {
                         level: Level::Error,
                         text: crate::i18n::tf(
                             "doctor_site_does_not_parse",
-                            &[("name", &name), ("e", &e.to_string())],
+                            &[("name", &name), ("e", &config::layer_parse_error(&e, &raw))],
                         ),
                     });
                     out.push(CheckLine {
@@ -139,6 +127,31 @@ fn site_configs_in(dir: &std::path::Path, ok: &mut bool) -> Vec<CheckLine> {
 pub fn collect(verbose: u8) -> (Vec<CheckLine>, bool) {
     let mut out: Vec<CheckLine> = Vec::new();
     let mut ok = true;
+    match config::load() {
+        Ok(config) => {
+            for diagnostic in &config.diagnostics {
+                out.push(CheckLine {
+                    level: Level::Error,
+                    text: diagnostic.to_string(),
+                });
+                ok = false;
+            }
+        }
+        Err(error) => {
+            out.push(CheckLine {
+                level: Level::Error,
+                text: format!("cannot load configuration: {error}"),
+            });
+            ok = false;
+        }
+    }
+    for diagnostic in config::load_tasks_with_diagnostics().diagnostics {
+        out.push(CheckLine {
+            level: Level::Error,
+            text: diagnostic.to_string(),
+        });
+        ok = false;
+    }
 
     // Check gallery-dl (resolved source: bundled pinned > overrides > system)
     let gallery = GalleryDl;
@@ -643,6 +656,9 @@ pub fn run(verbose: u8, json: bool) -> Result<()> {
             })
             .collect();
         let obj = serde_json::json!({
+            "schema_version": 1,
+            "status": if ok { "success" } else { "failed" },
+            "exit_code": if ok { 0 } else { 1 },
             "ok": ok,
             "lines": arr,
         });

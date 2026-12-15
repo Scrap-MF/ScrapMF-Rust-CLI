@@ -122,13 +122,13 @@ fn external_site_edit_invalidates_configuration_cache() {
     // A subprocess isolates environment and the production cache from every
     // other test. No process-wide environment mutation is needed.
     const CHILD: &str = "SCRAPMF_TEST_CACHE_CHILD";
+    const COMPLETED: &str = "cache-check-completed";
     if std::env::var_os(CHILD).is_none() {
         let root = tempfile::tempdir().expect("tempdir");
         let mut command = isolated_command(root.path());
         command.env(CHILD, "1").env_remove("SCRAPMF_NO_INIT");
         let output = Command::new(std::env::current_exe().expect("test executable"))
             .args([
-                "--ignored",
                 "--exact",
                 "external_site_edit_invalidates_configuration_cache",
                 "--nocapture",
@@ -142,6 +142,14 @@ fn external_site_edit_invalidates_configuration_cache() {
             .output()
             .expect("isolated cache test");
         assert!(output.status.success(), "{}", diagnostic(&output));
+        assert_eq!(
+            std::fs::read_to_string(root.path().join(COMPLETED))
+                .ok()
+                .as_deref(),
+            Some("before -> after"),
+            "the child must complete the cache assertions, not just exit successfully: {}",
+            diagnostic(&output)
+        );
         return;
     }
 
@@ -172,6 +180,9 @@ fn external_site_edit_invalidates_configuration_cache() {
         Some("after"),
         "a cached config must observe edits to its layered inputs"
     );
+    // Created only after both assertions pass, so running zero child tests
+    // cannot make the parent pass.
+    std::fs::write(COMPLETED, "before -> after").expect("cache assertions completed");
 }
 
 #[test]

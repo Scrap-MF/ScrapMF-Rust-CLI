@@ -1,5 +1,8 @@
 pub mod cookies;
+mod layers;
 pub mod model;
+pub(crate) use layers::parse_error as layer_parse_error;
+pub use layers::{LayerDiagnostic, LayerKind, LayerLoad};
 
 pub(crate) use fs::restrict_perms;
 pub use model::{Account, Config, General, Preset, Profile, RateLimit, Site, Task, TaskAccount};
@@ -39,14 +42,54 @@ pub fn tasks_dir() -> Option<PathBuf> {
     dirs::config_dir().map(|p| p.join("scrapmf/tasks"))
 }
 
-/// Site matches URL if `pattern` or any of `patterns` is contained in it.
-fn site_matches(site: &Site, url: &str) -> bool {
-    if let Some(ref pat) = site.pattern
-        && url.contains(pat.as_str())
-    {
-        return true;
+fn pattern_matches(pattern: &str, raw: &str) -> bool {
+    let pattern = pattern.trim();
+    if pattern.is_empty() {
+        return false;
     }
-    site.patterns.iter().any(|p| url.contains(p.as_str()))
+    let Ok(url) = url::Url::parse(raw) else {
+        return false;
+    };
+    // Bare domains are host rules, never substrings of a query or another host.
+    if !pattern.contains(['/', '?', '#', ':']) {
+        let host = pattern.to_ascii_lowercase();
+        return url
+            .host_str()
+            .is_some_and(|actual| actual == host || actual.ends_with(&format!(".{host}")));
+    }
+    let explicit_scheme = pattern.contains("://");
+    let pattern = if explicit_scheme {
+        pattern.to_string()
+    } else {
+        format!("https://{pattern}")
+    };
+    let Ok(pattern) = url::Url::parse(&pattern) else {
+        return false;
+    };
+    if url.host_str() != pattern.host_str() {
+        return false;
+    }
+    if (explicit_scheme && url.scheme() != pattern.scheme())
+        || (pattern.port().is_some()
+            && url.port_or_known_default() != pattern.port_or_known_default())
+    {
+        return false;
+    }
+    let prefix = pattern.path().trim_end_matches('/');
+    let path_matches = url.path() == prefix || url.path().starts_with(&format!("{prefix}/"));
+    path_matches
+        && pattern
+            .query()
+            .is_none_or(|query| url.query() == Some(query))
+}
+
+fn site_match_len(site: &Site, url: &str) -> Option<usize> {
+    site.pattern
+        .iter()
+        .chain(&site.patterns)
+        .filter(|pattern| pattern_matches(pattern, url))
+        .map(|pattern| pattern.len())
+        .max()
 }
 
 pub fn resolve_site<'a>(
@@ -63,7 +106,25 @@ pub fn resolve_site<'a>(
     config
         .sites
         .iter()
-        .find(|(_, site)| site_matches(site, url))
+        .filter_map(|(name, site)| site_match_len(site, url).map(|len| (name, site, len)))
+        .max_by(|(a, _, al), (b, _, bl)| al.cmp(bl).then_with(|| b.cmp(a)))
+        .map(|(name, site, _)| (name, site))
+}
+
+impl Config {
+    /// Reject ambiguous automatic selection or an invalid explicit override.
+    /// Other invalid profiles/tasks remain inspectable without blocking a URL.
+    pub fn validate_selection(&self, name: Option<&str>) -> anyhow::Result<()> {
+        if let Some(diagnostic) = self.diagnostics.iter().find(|diagnostic| {
+            matches!(diagnostic.kind, LayerKind::Site | LayerKind::Preset)
+                && (name.is_none()
+                    || diagnostic.name.is_none()
+                    || diagnostic.name.as_deref() == name)
+        }) {
+            anyhow::bail!("cannot select download configuration: {diagnostic}");
+        }
+        Ok(())
+    }
 }
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -74,11 +135,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 #[derive(Clone)]
 struct CachedConfig {
     path: Option<std::path::PathBuf>,
-    fingerprint: Vec<(
-        std::path::PathBuf,
-        Option<std::time::SystemTime>,
-        Option<u64>,
-    )>,
+    fingerprint: layers::Fingerprint,
     config: Arc<Config>,
 }
 
@@ -113,33 +170,11 @@ pub fn set_cache_enabled_for_test(enabled: bool) {
     clear_cache();
 }
 
-fn collect_layer_fingerprint(
-    path: &std::path::Path,
-    out: &mut Vec<(
-        std::path::PathBuf,
-        Option<std::time::SystemTime>,
-        Option<u64>,
-    )>,
-) {
-    let meta = std::fs::metadata(path).ok();
-    let mtime = meta.as_ref().and_then(|m| m.modified().ok());
-    let len = meta.as_ref().map(|m| m.len());
-    let is_dir = meta.as_ref().is_some_and(|m| m.is_dir());
-    out.push((path.to_path_buf(), mtime, len));
-    if is_dir && let Ok(entries) = std::fs::read_dir(path) {
-        let mut entries: Vec<_> = entries.flatten().map(|e| e.path()).collect();
-        entries.sort();
-        for entry in entries {
-            collect_layer_fingerprint(&entry, out);
-        }
-    }
+fn collect_layer_fingerprint(path: &std::path::Path, out: &mut layers::Fingerprint) {
+    out.extend(layers::fingerprint(path));
 }
 
-fn config_layers_fingerprint() -> Vec<(
-    std::path::PathBuf,
-    Option<std::time::SystemTime>,
-    Option<u64>,
-)> {
+fn config_layers_fingerprint() -> layers::Fingerprint {
     let mut out = Vec::new();
     if let Some(p) = config_path() {
         collect_layer_fingerprint(&p, &mut out);
@@ -183,10 +218,8 @@ pub fn load() -> anyhow::Result<Config> {
 
 fn load_inner() -> anyhow::Result<Config> {
     // One-time migration: inline [sites]/[presets]/[profiles] → separate files.
-    // Idempotent and cheap (early return if no inline tables). Not fatal: a
-    // failure here must not stop scrapmf from running with the rest of the
-    // config, but it was previously dropped entirely, so it never even reached
-    // the startup warn that would have said what went wrong.
+    // Retain the original source and fail closed if migration cannot preserve
+    // every explicit setting.
     migrations::migrate_inline_config_to_files()
         .context("inline config migration failed; original configuration was retained")?;
     let Some(path) = config_path() else {
@@ -216,12 +249,6 @@ fn load_inner() -> anyhow::Result<Config> {
     // Layered presets: sites/persons/*.toml override inline (legacy)
     if let Some(dir) = presets_dir() {
         load_layered_presets(&mut cfg, &dir);
-        if let Some(sites) = presets_sites_dir() {
-            load_layered_presets(&mut cfg, &sites);
-        }
-        if let Some(persons) = presets_persons_dir() {
-            load_layered_presets(&mut cfg, &persons);
-        }
     }
     // New 3-layer: sites/ and profiles/ (user requested structure)
     if let Some(dir) = sites_dir() {
@@ -231,49 +258,24 @@ fn load_inner() -> anyhow::Result<Config> {
         load_layered_profiles(&mut cfg, &dir);
     }
 
+    layers::warn(&cfg.diagnostics);
     Ok(cfg)
 }
 
-fn for_each_toml_file<F>(dir: &Path, f: &mut F)
-where
-    F: FnMut(String, String),
-{
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            for_each_toml_file(&path, f);
-            continue;
-        }
-        if path.extension().is_some_and(|e| e == "toml")
-            && let Some(stem) = path.file_stem().and_then(|n| n.to_str())
-            && let Ok(content) = std::fs::read_to_string(&path)
-        {
-            f(stem.to_string(), content);
-        }
-    }
-}
-
 fn load_layered_presets(cfg: &mut Config, dir: &Path) {
-    for_each_toml_file(dir, &mut |stem, content| {
-        if let Ok(preset) = toml::from_str::<Preset>(&content)
-            && crate::application::scraper::validate_extra_args(&preset.extra_args).is_ok()
-        {
-            cfg.presets.insert(stem, preset);
-        }
+    let loaded = layers::load(dir, LayerKind::Preset, |preset: &Preset| {
+        crate::application::scraper::validate_extra_args(&preset.extra_args)
     });
+    cfg.presets.extend(loaded.entries);
+    cfg.diagnostics.extend(loaded.diagnostics);
 }
 
 fn load_layered_sites(cfg: &mut Config, dir: &Path) {
-    for_each_toml_file(dir, &mut |stem, content| {
-        if let Ok(site) = toml::from_str::<Site>(&content)
-            && crate::application::scraper::validate_extra_args(&site.extra_args).is_ok()
-        {
-            cfg.sites.insert(stem, site);
-        }
+    let loaded = layers::load(dir, LayerKind::Site, |site: &Site| {
+        crate::application::scraper::validate_extra_args(&site.extra_args)
     });
+    cfg.sites.extend(loaded.entries);
+    cfg.diagnostics.extend(loaded.diagnostics);
 }
 
 /// Read every `tasks/*.toml`, keyed by filename stem.
@@ -281,35 +283,41 @@ fn load_layered_sites(cfg: &mut Config, dir: &Path) {
 /// Separate from [`load_layered_profiles`] on purpose: a malformed task must
 /// not be able to take a profile down with it, and vice versa.
 pub fn load_tasks() -> std::collections::HashMap<String, Task> {
-    let mut out = std::collections::HashMap::new();
-    let Some(dir) = tasks_dir() else {
-        return out;
-    };
-    for_each_toml_file(&dir, &mut |stem, content| {
-        if let Ok(mut task) = toml::from_str::<Task>(&content) {
-            if task.task.is_none() {
-                task.task = Some(stem.to_string());
-            }
-            out.insert(stem.to_string(), task);
+    let loaded = load_tasks_with_diagnostics();
+    layers::warn(&loaded.diagnostics);
+    loaded.entries
+}
+
+pub fn load_tasks_with_diagnostics() -> LayerLoad<Task> {
+    let mut loaded = tasks_dir().map_or_else(
+        || LayerLoad {
+            entries: Default::default(),
+            diagnostics: Vec::new(),
+        },
+        |dir| layers::load(&dir, LayerKind::Task, |_: &Task| Ok(())),
+    );
+    for (name, task) in &mut loaded.entries {
+        if task.task.is_none() {
+            task.task = Some(name.clone());
         }
-    });
-    out
+    }
+    loaded
 }
 
 fn load_layered_profiles(cfg: &mut Config, dir: &Path) {
-    for_each_toml_file(dir, &mut |stem, content| {
-        if let Ok(mut profile) = toml::from_str::<Profile>(&content) {
-            if profile.accounts.is_empty() && !profile.sites.is_empty() {
-                for site in std::mem::take(&mut profile.sites) {
-                    profile.accounts.entry(site).or_default().push(Account {
-                        username: None,
-                        ..Default::default()
-                    });
-                }
+    let loaded = layers::load(dir, LayerKind::Profile, |_: &Profile| Ok(()));
+    for (stem, mut profile) in loaded.entries {
+        if profile.accounts.is_empty() && !profile.sites.is_empty() {
+            for site in std::mem::take(&mut profile.sites) {
+                profile.accounts.entry(site).or_default().push(Account {
+                    username: None,
+                    ..Default::default()
+                });
             }
-            cfg.profiles.insert(stem, profile);
         }
-    });
+        cfg.profiles.insert(stem, profile);
+    }
+    cfg.diagnostics.extend(loaded.diagnostics);
 }
 
 /// Resolve preset by explicit name or auto-match URL pattern.
@@ -327,7 +335,7 @@ pub fn resolve_preset(url: &str, preset_name: Option<&str>, config: &Config) -> 
             preset
                 .pattern
                 .as_ref()
-                .is_some_and(|pat| url.contains(pat.as_str()))
+                .is_some_and(|pat| pattern_matches(pat, url))
         })
         .collect();
     candidates.sort_by(|(ka, pa), (kb, pb)| {

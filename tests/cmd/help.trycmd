@@ -21,7 +21,7 @@ Options:
           Increase verbosity (-v, -vv)
 
       --json
-          Emit machine-readable JSON output instead of human text
+          Emit JSON for scrape or doctor, including failures
 
   -h, --help
           Print help (see a summary with '-h')

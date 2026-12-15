@@ -187,6 +187,15 @@ pub fn run() {
                 plugins_menu::menu();
                 clear_screen();
             }
+            Action::Setup => {
+                if let Err(e) = crate::commands::setup::run(false) {
+                    crate::output::print_error(&format!("{e:#}"));
+                }
+                eprintln!();
+                let mut buf = String::new();
+                let _ = std::io::stdin().read_line(&mut buf);
+                clear_screen();
+            }
             Action::Doctor => {
                 doctor_view::show();
                 clear_screen();

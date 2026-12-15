@@ -271,7 +271,7 @@ fn resolve_via_gallery_dl(
                 cmd.arg("--cookie").arg(c);
             }
             cmd.arg(&base);
-            if let Ok(out) = cmd.output() {
+            if let Ok(out) = crate::process::Executor::capture_command(&mut cmd) {
                 let text = String::from_utf8_lossy(&out.stdout);
                 if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
                     for key in ["username", "name", "title"] {

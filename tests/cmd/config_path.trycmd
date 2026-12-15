@@ -12,7 +12,7 @@ Commands:
 
 Options:
   -v, --verbose...  Increase verbosity (-v, -vv)
-      --json        Emit machine-readable JSON output instead of human text
+      --json        Emit JSON for scrape or doctor, including failures
   -h, --help        Print help
 
 ```

@@ -5,6 +5,8 @@ use anyhow::{Context, Result};
 
 use crate::application::scraper::{ScrapeRequest, validate_output_path, validate_url};
 use crate::config;
+mod report;
+use report::ScrapeReport;
 
 /// CLI options for `scrapmf scrape`.
 pub struct ScrapeArgs {
@@ -22,6 +24,19 @@ pub struct ScrapeArgs {
 
 /// Handle `scrapmf scrape` command — Phase 2-4: validate, resolve preset, execute.
 pub fn run(args: ScrapeArgs) -> Result<()> {
+    let json = args.json;
+    let mut report = ScrapeReport::new(args.dry_run);
+    let result = run_with_report(args, &mut report);
+    report.finish(&result);
+    if json {
+        report.emit()?;
+    } else if result.as_ref().is_err_and(crate::error::is_aborted) {
+        crate::output::print_note(&crate::i18n::t("cancelled_by_user"));
+    }
+    result
+}
+
+fn run_with_report(args: ScrapeArgs, report: &mut ScrapeReport) -> Result<()> {
     let ScrapeArgs {
         url,
         output,
@@ -63,6 +78,14 @@ pub fn run(args: ScrapeArgs) -> Result<()> {
 
     // 3. Load config and resolve preset
     let cfg = config::load().context("load scrape configuration")?;
+    report.diagnostics = cfg.diagnostics.clone();
+    cfg.validate_selection(preset.as_deref())?;
+    if let Some(name) = &preset {
+        anyhow::ensure!(
+            cfg.presets.contains_key(name) || cfg.sites.contains_key(name),
+            "unknown preset or site '{name}'"
+        );
+    }
     let resolved_preset = config::resolve_preset(validated.as_str(), preset.as_deref(), &cfg);
     if let Some(ref p) = resolved_preset {
         tracing::debug!(pattern = ?p.pattern, "resolved preset");
@@ -206,24 +229,25 @@ pub fn run(args: ScrapeArgs) -> Result<()> {
     }
 
     let downloaded: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
-    let outcome = match run_scrape(&req, dry_run, &site_label, &downloaded, json) {
+    let execution = run_scrape(&req, dry_run, &site_label, &downloaded, json);
+    report.files = downloaded.lock().unwrap_or_else(|p| p.into_inner()).clone();
+    let outcome = match execution {
         Ok(outcome) => outcome,
         Err(e) => {
-            // User abort (Ctrl+C in dashboard): clean message + exit code 130
-            // (128+SIGINT convention) so scripts can distinguish it from errors.
-            if crate::error::is_aborted(&e) {
-                crate::output::print_note(&crate::i18n::t("cancelled_by_user"));
-                std::process::exit(130);
+            if let Some(failure) = e.downcast_ref::<crate::application::scraper::ScrapeFailure>() {
+                report.outcome = failure.outcome.clone();
             }
             return Err(e).context(crate::i18n::t("scrape_failed"));
         }
     };
+    report.outcome = outcome.clone();
 
     if !dry_run {
         // Post-scrape integrity check: truncated videos / .part leftovers.
         let paths = downloaded.lock().unwrap_or_else(|p| p.into_inner());
         let (checked, issues) =
             crate::application::integrity::verify_run(&paths, effective_output.as_deref());
+        report.integrity.set(checked, &issues);
         // Quality audit: resolution + codec of every verified media file
         if !json && let Some(summary) = crate::application::integrity::quality_summary(&paths) {
             crate::output::print_info(&summary);
@@ -264,10 +288,14 @@ pub fn run(args: ScrapeArgs) -> Result<()> {
                 println!("  - {f}");
             }
         }
-        crate::output::print_success(&crate::i18n::tf(
-            "scrape_done_subextractors",
-            &[("n", &outcome.success_count.to_string())],
-        ));
+        if outcome.status() == crate::application::scraper::OutcomeStatus::Success
+            && !report.integrity.has_failures()
+        {
+            crate::output::print_success(&crate::i18n::tf(
+                "scrape_done_subextractors",
+                &[("n", &outcome.success_count.to_string())],
+            ));
+        }
 
         // Actionable hint when posts were lost to anti-bot challenges
         if outcome.challenge_failures > 0 {
@@ -278,18 +306,9 @@ pub fn run(args: ScrapeArgs) -> Result<()> {
         }
     }
 
-    if json {
-        let files = downloaded.lock().unwrap_or_else(|p| p.into_inner()).clone();
-        let obj = serde_json::json!({
-            "success_count": outcome.success_count,
-            "failed": outcome.failed,
-            "skipped": outcome.skipped,
-            "challenge_failures": outcome.challenge_failures,
-            "files": files,
-        });
-        println!("{}", serde_json::to_string(&obj).unwrap_or_default());
+    if report.integrity.has_failures() {
+        anyhow::bail!("download completed with integrity issues; inspect the integrity report");
     }
-
     if outcome.status() != crate::application::scraper::OutcomeStatus::Success {
         anyhow::bail!("download completed with partial failures (see report above)");
     }

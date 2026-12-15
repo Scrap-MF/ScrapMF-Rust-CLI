@@ -1,6 +1,7 @@
 //! Stable cookie API over storage, format, session and browser adapters.
 mod browser;
 pub(super) mod chromium;
+mod firefox;
 mod keyring;
 mod metadata;
 mod models;

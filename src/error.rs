@@ -44,6 +44,15 @@ pub enum ScrapmfError {
 
     #[error("{}", crate::i18n::t("error_aborted"))]
     Aborted,
+
+    #[error("process '{name}' exceeded its time limit ({timeout_ms} ms)")]
+    ProcessTimeout { name: String, timeout_ms: u128 },
+
+    #[error("process '{name}' exceeded its output limit ({limit} bytes)")]
+    OutputLimitExceeded { name: String, limit: usize },
+
+    #[error("process '{name}' exceeded its line limit ({limit} bytes)")]
+    LineLimitExceeded { name: String, limit: usize },
 }
 
 /// Control flow must not depend on rendered/translated error messages.

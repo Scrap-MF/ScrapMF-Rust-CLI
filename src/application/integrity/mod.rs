@@ -18,7 +18,8 @@ pub use scanner::{scan_partials, verify_run};
 /// from "this download is fine and the toolchain is the limitation". The
 /// report used to print one list and one remedy for all of them, which told
 /// users to delete complete HEVC videos.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum IntegrityIssue {
     /// `*.part` leftover — download was interrupted.
     PartialFile,
@@ -40,7 +41,8 @@ pub enum IntegrityIssue {
 /// The remedy is the part that was wrong before: `HevcCodec` used to inherit
 /// "delete the file and re-run" from the same bucket as `MissingMoov`, which
 /// means deleting a complete download and re-fetching identical bytes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Remedy {
     /// Incomplete or corrupt — deleting and re-running is the fix.
     Delete,
@@ -105,51 +107,76 @@ struct BoxRef {
     kind: [u8; 4],
     offset: u64,
     size: u64,
+    header_len: u64,
 }
 
 impl BoxRef {
     fn kind(&self) -> &str {
         std::str::from_utf8(&self.kind).unwrap_or("????")
     }
+
+    fn body_offset(&self) -> u64 {
+        // Construction verifies offset + size and header_len <= size.
+        self.offset + self.header_len
+    }
+
+    fn end(&self) -> u64 {
+        self.offset + self.size
+    }
 }
 
-/// Walk sibling boxes between `start..end`. Stops safely on malformed sizes.
+const MAX_BOXES_PER_CONTAINER: usize = 4096;
+
+/// Walk sibling boxes between `start..end`, rejecting malformed sizes and
+/// excessive metadata rather than growing an unbounded allocation.
 fn walk_boxes(f: &mut std::fs::File, start: u64, end: u64) -> std::io::Result<Vec<BoxRef>> {
+    let invalid = || std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid MP4 box bounds");
+    if start > end || end > f.metadata()?.len() {
+        return Err(invalid());
+    }
     let mut out = Vec::new();
     let mut off = start;
-    while off + 8 <= end {
+    while end.saturating_sub(off) >= 8 {
+        if out.len() == MAX_BOXES_PER_CONTAINER {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "MP4 box inspection limit exceeded",
+            ));
+        }
         f.seek(std::io::SeekFrom::Start(off))?;
         let mut hdr = [0u8; 8];
-        if f.read_exact(&mut hdr).is_err() {
-            break;
-        }
+        f.read_exact(&mut hdr)?;
         let mut size = u32::from_be_bytes(hdr[..4].try_into().unwrap_or([0; 4])) as u64;
-        let header_len = 8u64;
+        let mut header_len = 8u64;
         if size == 1 {
-            let mut ext = [0u8; 8];
-            if f.read_exact(&mut ext).is_err() {
-                break;
+            header_len = 16;
+            if end - off < header_len {
+                return Err(invalid());
             }
+            let mut ext = [0u8; 8];
+            f.read_exact(&mut ext)?;
             size = u64::from_be_bytes(ext);
         } else if size == 0 {
             size = end - off; // box extends to container end
         }
-        if size < header_len || off + size > end {
-            break; // malformed — stop walking
+        let box_end = off.checked_add(size).ok_or_else(invalid)?;
+        if size < header_len || box_end > end {
+            return Err(invalid());
         }
         out.push(BoxRef {
             kind: hdr[4..8].try_into().unwrap_or([b'?'; 4]),
             offset: off,
             size,
+            header_len,
         });
-        off += size;
+        off = box_end;
     }
     Ok(out)
 }
 
 fn read_box_body(f: &mut std::fs::File, b: &BoxRef) -> std::io::Result<Vec<u8>> {
-    let body = (b.size as usize).saturating_sub(8).min(1 << 20); // cap 1 MiB
-    f.seek(std::io::SeekFrom::Start(b.offset + 8))?;
+    let body = (b.size - b.header_len).min(1 << 20) as usize; // cap 1 MiB before conversion
+    f.seek(std::io::SeekFrom::Start(b.body_offset()))?;
     let mut buf = vec![0u8; body];
     f.read_exact(&mut buf)?;
     Ok(buf)
@@ -163,18 +190,18 @@ pub fn probe_mp4(path: &Path) -> Option<MediaInfo> {
 
     let top = walk_boxes(&mut f, 0, end).ok()?;
     let moov = top.iter().find(|b| b.kind() == "moov")?.to_owned();
-    let moov_end = moov.offset + moov.size;
+    let moov_end = moov.end();
 
-    for trak in walk_boxes(&mut f, moov.offset + 8, moov_end).ok()? {
+    for trak in walk_boxes(&mut f, moov.body_offset(), moov_end).ok()? {
         if trak.kind() != "trak" {
             continue;
         }
-        let trak_end = trak.offset + trak.size;
+        let trak_end = trak.end();
         // Resolution lives in tkhd: width/height are the last 8 bytes
         // (two 16.16 fixed-point values), same layout for box versions 0/1.
         let mut width = 0u16;
         let mut height = 0u16;
-        for child in walk_boxes(&mut f, trak.offset + 8, trak_end).ok()? {
+        for child in walk_boxes(&mut f, trak.body_offset(), trak_end).ok()? {
             if child.kind() != "tkhd" {
                 continue;
             }
@@ -187,22 +214,22 @@ pub fn probe_mp4(path: &Path) -> Option<MediaInfo> {
             }
         }
         // Codec lives in mdia→minf→stbl→stsd first sample entry.
-        for mdia in walk_boxes(&mut f, trak.offset + 8, trak_end).ok()? {
+        for mdia in walk_boxes(&mut f, trak.body_offset(), trak_end).ok()? {
             if mdia.kind() != "mdia" {
                 continue;
             }
-            let mdia_end = mdia.offset + mdia.size;
-            for minf in walk_boxes(&mut f, mdia.offset + 8, mdia_end).ok()? {
+            let mdia_end = mdia.end();
+            for minf in walk_boxes(&mut f, mdia.body_offset(), mdia_end).ok()? {
                 if minf.kind() != "minf" {
                     continue;
                 }
-                let minf_end = minf.offset + minf.size;
-                for stbl in walk_boxes(&mut f, minf.offset + 8, minf_end).ok()? {
+                let minf_end = minf.end();
+                for stbl in walk_boxes(&mut f, minf.body_offset(), minf_end).ok()? {
                     if stbl.kind() != "stbl" {
                         continue;
                     }
-                    let stbl_end = stbl.offset + stbl.size;
-                    for stsd in walk_boxes(&mut f, stbl.offset + 8, stbl_end).ok()? {
+                    let stbl_end = stbl.end();
+                    for stsd in walk_boxes(&mut f, stbl.body_offset(), stbl_end).ok()? {
                         if stsd.kind() != "stsd" {
                             continue;
                         }
@@ -637,6 +664,113 @@ mod tests {
         assert_eq!(info.codec, "avc1");
         assert_eq!(info.width, 1080);
         assert_eq!(info.height, 1920);
+    }
+
+    #[test]
+    fn probe_mp4_rejects_overflowing_extended_box_size_without_panicking() {
+        let dir = TempDir::new().expect("tempdir");
+        let path = dir.path().join("overflow.mp4");
+        let mut bytes = box_of(b"ftyp", b"isom");
+        bytes.extend_from_slice(&1u32.to_be_bytes());
+        bytes.extend_from_slice(b"moov");
+        bytes.extend_from_slice(&u64::MAX.to_be_bytes());
+        std::fs::write(&path, bytes).expect("fixture");
+        assert_eq!(super::probe_mp4(&path), None);
+        let _ = check_file(&path);
+    }
+
+    #[test]
+    fn probe_mp4_reads_extended_container_and_leaf_headers() {
+        let dir = TempDir::new().expect("tempdir");
+        let path = dir.path().join("extended.mp4");
+        let mut bytes = fake_mp4(b"avc1", 1080, 1920);
+        // Promote every box along the video hierarchy, including tkhd/stsd,
+        // to a 16-byte header and update all enclosing lengths.
+        fn extended_boxes(bytes: &[u8]) -> Vec<u8> {
+            let mut out = Vec::new();
+            let mut offset = 0;
+            while offset < bytes.len() {
+                let size =
+                    u32::from_be_bytes(bytes[offset..offset + 4].try_into().unwrap()) as usize;
+                let kind = &bytes[offset + 4..offset + 8];
+                let body = &bytes[offset + 8..offset + size];
+                let body = if matches!(kind, b"moov" | b"trak" | b"mdia" | b"minf" | b"stbl") {
+                    extended_boxes(body)
+                } else {
+                    body.to_vec()
+                };
+                out.extend_from_slice(&1u32.to_be_bytes());
+                out.extend_from_slice(kind);
+                out.extend_from_slice(&(16 + body.len() as u64).to_be_bytes());
+                out.extend_from_slice(&body);
+                offset += size;
+            }
+            out
+        }
+        bytes = extended_boxes(&bytes);
+        std::fs::write(&path, bytes).expect("fixture");
+        assert_eq!(
+            super::probe_mp4(&path),
+            Some(super::MediaInfo {
+                codec: "avc1".into(),
+                width: 1080,
+                height: 1920,
+            })
+        );
+    }
+
+    #[test]
+    fn box_walker_rejects_extended_sizes_smaller_than_the_header() {
+        let dir = TempDir::new().expect("tempdir");
+        let path = dir.path().join("short.mp4");
+        for size in [0u64, 8, 15, 17, u64::MAX] {
+            let bytes = [1u32.to_be_bytes().as_slice(), b"moov", &size.to_be_bytes()].concat();
+            std::fs::write(&path, bytes).expect("fixture");
+            let mut file = std::fs::File::open(&path).expect("open");
+            let boxes = super::walk_boxes(&mut file, 0, 16);
+            assert!(
+                boxes.is_err() || boxes.is_ok_and(|boxes| boxes.is_empty()),
+                "size {size} must be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn box_walker_bounds_metadata_allocation() {
+        let dir = TempDir::new().expect("tempdir");
+        let path = dir.path().join("many-boxes.mp4");
+        let bytes = box_of(b"free", &[]).repeat(super::MAX_BOXES_PER_CONTAINER + 1);
+        std::fs::write(&path, &bytes).expect("fixture");
+        let mut file = std::fs::File::open(&path).expect("open");
+        let result = super::walk_boxes(&mut file, 0, bytes.len() as u64);
+        assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn box_walker_handles_truncated_headers_and_invalid_container_bounds() {
+        let dir = TempDir::new().expect("tempdir");
+        let path = dir.path().join("truncated.mp4");
+        let bytes = [1u32.to_be_bytes().as_slice(), b"moov", &[0; 4]].concat();
+        std::fs::write(&path, &bytes).expect("fixture");
+        let mut file = std::fs::File::open(&path).expect("open");
+        for (start, end) in [(0, bytes.len() as u64), (8, 0), (0, u64::MAX)] {
+            assert!(super::walk_boxes(&mut file, start, end).is_err());
+        }
+    }
+
+    #[test]
+    fn box_walker_accepts_zero_size_box_to_container_end() {
+        let dir = TempDir::new().expect("tempdir");
+        let path = dir.path().join("zero-size.mp4");
+        let bytes = [0u32.to_be_bytes().as_slice(), b"mdat", &[0; 8]].concat();
+        std::fs::write(&path, &bytes).expect("fixture");
+        let mut file = std::fs::File::open(&path).expect("open");
+        let boxes = super::walk_boxes(&mut file, 0, bytes.len() as u64).expect("valid box");
+        assert_eq!(boxes.len(), 1);
+        assert_eq!(
+            super::read_box_body(&mut file, &boxes[0]).expect("body"),
+            vec![0; 8]
+        );
     }
 
     #[test]

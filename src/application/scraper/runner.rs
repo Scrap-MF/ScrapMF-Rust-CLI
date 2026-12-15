@@ -1,10 +1,9 @@
 use super::ScrapeHooks;
-use super::diagnostics::{
-    is_challenge_exhausted_line, is_cookie_noise, is_edge_block, is_threads_url, is_tiktok_url,
-};
+use super::diagnostics::{is_challenge_exhausted_line, is_cookie_noise, is_edge_block};
 use super::models::ScrapeRequest;
+use super::routing::{backend_for_url, provider_for_backend};
 use super::service::apply_sub_url_overrides;
-use crate::ports::Extractor as Provider;
+use crate::sites::registry::BackendKind;
 
 pub(super) fn run_one_sub_scrape(
     req: &ScrapeRequest,
@@ -24,9 +23,9 @@ fn run_one_sub_scrape_impl(
     abort: &std::sync::atomic::AtomicBool,
     backend_override: Option<std::path::PathBuf>,
 ) -> anyhow::Result<usize> {
-    // Pick provider like gallery-dl: threads URLs go to the threads plugin
-    let is_threads = is_threads_url(url);
-    if is_threads && !crate::plugins::threads_enabled() {
+    // Resolve once from the same registry used by previews and preflight.
+    let backend = backend_for_url(url);
+    if backend == BackendKind::Threadstractor && !crate::plugins::threads_enabled() {
         anyhow::bail!(
             "{}",
             crate::i18n::tf(
@@ -35,8 +34,7 @@ fn run_one_sub_scrape_impl(
             )
         );
     }
-    let is_tiktok = is_tiktok_url(url);
-    if is_tiktok && !crate::plugins::tiktok_enabled() {
+    if backend == BackendKind::Tikstractormf && !crate::plugins::tiktok_enabled() {
         anyhow::bail!(
             "{}",
             crate::i18n::tf(
@@ -45,45 +43,22 @@ fn run_one_sub_scrape_impl(
             )
         );
     }
-    let (binary, mut args) = if is_threads {
-        let p = crate::providers::threadstractor::Threadstractor;
-        let bin = crate::providers::threadstractor::Threadstractor::binary()?
-            .to_string_lossy()
-            .into_owned();
-        let mut sub_req = req.clone();
-        sub_req.url = url.to_string();
-        apply_sub_url_overrides(&mut sub_req, url);
-        let a = p.build_args(&sub_req)?;
-        (bin, a)
-    } else if is_tiktok && crate::plugins::tiktok_enabled() {
-        let p = crate::providers::tikstractormf::Tikstractormf;
-        let bin = crate::providers::tikstractormf::Tikstractormf::binary()?
-            .to_string_lossy()
-            .into_owned();
-        let mut sub_req = req.clone();
-        sub_req.url = url.to_string();
-        apply_sub_url_overrides(&mut sub_req, url);
-        // The tiktok plugin only accepts a bare browser name (e.g.
-        // `brave-origin`), not gallery-dl's `brave:/path` profile spec, so
-        // leave cookies_from_browser untouched here.
-        let a = p.build_args(&sub_req)?;
-        (bin, a)
-    } else {
-        let p = crate::providers::gallery_dl::GalleryDl;
-        let bin = if let Some(ref ov) = backend_override {
-            ov.to_string_lossy().into_owned()
-        } else {
-            crate::providers::gallery_dl::GalleryDl::binary()?
-                .to_string_lossy()
-                .into_owned()
-        };
-        let mut sub_req = req.clone();
-        sub_req.url = url.to_string();
-        apply_sub_url_overrides(&mut sub_req, url);
-        crate::application::scraper::session::resolve_cookie_browser(&mut sub_req);
-        let a = p.build_args(&sub_req)?;
-        (bin, a)
+    let binary = match backend {
+        BackendKind::Threadstractor => crate::providers::threadstractor::Threadstractor::binary()?,
+        BackendKind::Tikstractormf => crate::providers::tikstractormf::Tikstractormf::binary()?,
+        BackendKind::GalleryDl => match &backend_override {
+            Some(path) => path.clone(),
+            None => crate::providers::gallery_dl::GalleryDl::binary()?,
+        },
     };
+    let binary = binary.to_string_lossy().into_owned();
+    let mut sub_req = req.clone();
+    sub_req.url = url.to_string();
+    apply_sub_url_overrides(&mut sub_req, url);
+    if backend == BackendKind::GalleryDl {
+        crate::application::scraper::session::resolve_cookie_browser(&mut sub_req);
+    }
+    let mut args = provider_for_backend(backend).build_args(&sub_req)?;
     // Count posts lost to anti-bot JS challenges (rehydration exhausted).
     if dry_run {
         args.push(std::ffi::OsString::from("--get-urls"));
@@ -117,7 +92,7 @@ fn run_one_sub_scrape_impl(
         if run_res.is_ok() {
             return Ok(0);
         }
-        if !is_threads
+        if backend == BackendKind::GalleryDl
             && backend_override.is_none()
             && let Err(e) = &run_res
         {
@@ -135,12 +110,11 @@ fn run_one_sub_scrape_impl(
                 tracing::warn!(
                     "bundled gallery-dl blocked by Cloudflare; retrying with system gallery-dl"
                 );
-                let p = crate::providers::gallery_dl::GalleryDl;
                 let mut sub_req = req.clone();
                 sub_req.url = url.to_string();
                 apply_sub_url_overrides(&mut sub_req, url);
                 crate::application::scraper::session::resolve_cookie_browser(&mut sub_req);
-                let mut args2 = p.build_args(&sub_req)?;
+                let mut args2 = provider_for_backend(backend).build_args(&sub_req)?;
                 args2.push(std::ffi::OsString::from("--get-urls"));
                 let mut retry_res: anyhow::Result<()> = Err(anyhow::anyhow!("uninitialized"));
                 let mut retry_ran = false;
@@ -221,7 +195,7 @@ fn run_one_sub_scrape_impl(
     }
 
     // Fallback to system gallery-dl on Cloudflare edge block when using bundled
-    if !is_threads
+    if backend == BackendKind::GalleryDl
         && backend_override.is_none()
         && let Err(e) = &run_res
     {
@@ -245,45 +219,13 @@ fn run_one_sub_scrape_impl(
 
     if let Err(e) = run_res {
         let msg = e.to_string();
-        // gallery-dl on Windows cannot always decrypt Chromium cookies via
-        // DPAPI (especially after Chrome 127's app-bound encryption). It then
-        // crashes with "'NoneType' object has no attribute 'decode'". Try an
-        // auto-captured cookie profile first so the user does not have to close
-        // the browser; otherwise surface an actionable hint.
+        // A cached profile can belong to another account or browser profile.
+        // Keep the explicit identity on failure and offer manual recovery.
         if (msg.contains("Failed to decrypt cookie (DPAPI)")
             || msg.contains("'NoneType' object has no attribute 'decode'"))
             && req.cookies_from_browser.is_some()
             && req.cookies_file.is_none()
         {
-            let browser = req
-                .cookies_from_browser
-                .as_deref()
-                .unwrap_or_default()
-                .split(':')
-                .next()
-                .unwrap_or_default();
-            let auto_name = crate::config::cookies::auto_profile_name(browser);
-            if let Some(path) = crate::config::cookies::profile_path(&auto_name)
-                && path.exists()
-            {
-                if let Some(hooks) = hooks.as_deref_mut() {
-                    let hf = &mut hooks.on_log;
-                    hf(&format!(
-                        "[scrapmf] browser cookies could not be decrypted; retrying with captured profile '{auto_name}'"
-                    ));
-                }
-                let mut retry_req = req.clone();
-                retry_req.cookies_file = Some(path);
-                retry_req.cookies_from_browser = None;
-                return run_one_sub_scrape_impl(
-                    &retry_req,
-                    url,
-                    dry_run,
-                    hooks,
-                    abort,
-                    backend_override,
-                );
-            }
             return Err(anyhow::anyhow!(
                 "{msg}\n  help: gallery-dl could not decrypt this browser's cookies on Windows.\n  \
                  create a cookie profile in scrapmf (Configuration -> Cookie profiles),\n  \

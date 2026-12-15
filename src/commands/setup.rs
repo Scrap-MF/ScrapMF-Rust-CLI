@@ -27,29 +27,30 @@ pub fn run(yes: bool) -> Result<()> {
                 "setup_bundled_gdl_already_installed",
                 &[("path", &p.display().to_string())],
             ));
-            return Ok(());
+            // Still continue: yt-dlp (standalone/venv) may be missing or stale.
+        } else {
+            // The file exists but is not the pinned build. Previously this branch
+            // returned unconditionally, so a new pin could never reach anyone who
+            // had already installed a backend once: `setup` reported "already
+            // installed" while the binary on disk was the old version. A user who
+            // bumped the pin got a scraper still wired to a gallery-dl too old for
+            // the site's current API, with no error anywhere to say so.
+            let (installed_str, kind) = match installed {
+                Some(v) => (v, "older"),
+                None => ("unreadable".to_string(), "unknown"),
+            };
+            output::print_info(&crate::i18n::tf(
+                "setup_installed_gdl_version",
+                &[
+                    ("installed", &installed_str),
+                    ("pin", &backend::gallery_dl_pin()),
+                ],
+            ));
+            output::print_info(&crate::i18n::tf(
+                "setup_replacing_managed_copy",
+                &[("kind", kind)],
+            ));
         }
-        // The file exists but is not the pinned build. Previously this branch
-        // returned unconditionally, so a new pin could never reach anyone who
-        // had already installed a backend once: `setup` reported "already
-        // installed" while the binary on disk was the old version. A user who
-        // bumped the pin got a scraper still wired to a gallery-dl too old for
-        // the site's current API, with no error anywhere to say so.
-        let (installed_str, kind) = match installed {
-            Some(v) => (v, "older"),
-            None => ("unreadable".to_string(), "unknown"),
-        };
-        output::print_info(&crate::i18n::tf(
-            "setup_installed_gdl_version",
-            &[
-                ("installed", &installed_str),
-                ("pin", &backend::gallery_dl_pin()),
-            ],
-        ));
-        output::print_info(&crate::i18n::tf(
-            "setup_replacing_managed_copy",
-            &[("kind", kind)],
-        ));
     }
     output::print_info(&crate::i18n::tf(
         "setup_current_resolution",
@@ -427,6 +428,26 @@ fn yt_dlp_binary_is_current(path: &Path) -> bool {
     installed_version(path).as_deref() == Some(crate::application::backend::YT_DLP_PIN)
 }
 
+fn needs_setup(cfg: &config::Config) -> bool {
+    let source = backend::resolve(cfg.backend.gallery_dl_path.clone());
+    match source {
+        backend::Source::Managed(p) => {
+            let gd_ready = installed_version(&p).as_deref() == Some(&backend::gallery_dl_pin());
+            let ytdlp_ready =
+                backend::yt_dlp_managed_path().is_some_and(|p| yt_dlp_binary_is_current(&p));
+            !(gd_ready && ytdlp_ready)
+        }
+        // Explicit override or system binary: do not force managed setup.
+        backend::Source::Env(_) | backend::Source::Config(_) | backend::Source::System(_) => false,
+        backend::Source::Missing => true,
+    }
+}
+
+pub fn setup_needed() -> bool {
+    let cfg = config::load().unwrap_or_default();
+    needs_setup(&cfg)
+}
+
 fn verify_downloaded_yt_dlp(asset_path: &Path, sums_text: &str, asset: &str) -> Result<()> {
     let expected = crate::application::backend::extract_sha256_for(sums_text, asset)
         .ok_or_else(|| anyhow::anyhow!("missing SHA256 for {asset} in yt-dlp release checksums"))?;
@@ -552,11 +573,19 @@ pub fn offer_if_missing() {
     if !cfg.backend.auto_install_backends || !std::io::stdin().is_terminal() {
         return;
     }
-    if !matches!(
-        backend::resolve(cfg.backend.gallery_dl_path.clone()),
-        backend::Source::Managed(_)
-    ) {
-        let _ = run(false); // confirm prompt inside; cancellation is non-fatal
+    if !needs_setup(&cfg) {
+        return;
+    }
+
+    output::print_info(&crate::i18n::t("setup_welcome"));
+    output::print_note(&crate::i18n::t("setup_welcome_detail"));
+    if !confirm(&crate::i18n::t("setup_welcome_prompt")) {
+        output::print_note(&crate::i18n::t("setup_welcome_skipped"));
+        return;
+    }
+    if let Err(e) = run(true) {
+        output::print_error(&format!("{e:#}"));
+        output::print_note(&crate::i18n::t("setup_welcome_retry_hint"));
     }
 }
 

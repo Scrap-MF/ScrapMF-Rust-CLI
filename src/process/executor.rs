@@ -10,7 +10,7 @@ use crate::error::ScrapmfError;
 /// `exit code 4 / stderr: exit code 4` a failed scrape used to show.
 pub(crate) const NO_STDERR: &str = "(no output)";
 
-fn terminate_tree(child: &mut std::process::Child) {
+pub(super) fn terminate_tree(child: &mut std::process::Child) {
     #[cfg(unix)]
     if let Ok(pid) = i32::try_from(child.id()) {
         let _ = nix::sys::signal::killpg(
@@ -36,7 +36,7 @@ fn terminate_tree(child: &mut std::process::Child) {
 /// can return `Text file busy` (os error 26) — a known kernel-side race
 /// (see rust-lang/rust#888). Production never execs freshly-written files,
 /// so the retry loop is compiled only for tests.
-fn spawn_with_retry(cmd: &mut Command) -> std::io::Result<std::process::Child> {
+pub(super) fn spawn_with_retry(cmd: &mut Command) -> std::io::Result<std::process::Child> {
     #[cfg(test)]
     {
         const ETXTBSY: i32 = 26;
@@ -54,32 +54,6 @@ fn spawn_with_retry(cmd: &mut Command) -> std::io::Result<std::process::Child> {
     #[cfg(not(test))]
     {
         cmd.spawn()
-    }
-}
-
-/// Like [`spawn_with_retry`] but for `.status()` / `.output()` style calls.
-/// Runs `op` and retries transient `ETXTBSY` errors (tests only).
-fn io_with_retry<T, F>(mut op: F) -> std::io::Result<T>
-where
-    F: FnMut() -> std::io::Result<T>,
-{
-    #[cfg(test)]
-    {
-        const ETXTBSY: i32 = 26;
-        let mut attempts = 0;
-        loop {
-            match op() {
-                Err(e) if e.raw_os_error() == Some(ETXTBSY) && attempts < 50 => {
-                    attempts += 1;
-                    std::thread::sleep(std::time::Duration::from_millis(2));
-                }
-                other => return other,
-            }
-        }
-    }
-    #[cfg(not(test))]
-    {
-        op()
     }
 }
 
@@ -141,46 +115,16 @@ impl Executor {
         binary: &str,
         args: &[OsString],
     ) -> Result<std::process::ExitStatus, ScrapmfError> {
-        let found = Self::find_binary(binary);
-        if found.is_none() {
-            return Err(ScrapmfError::BackendNotFound {
-                name: binary.to_string(),
-            });
-        }
-        let out = io_with_retry(|| {
-            let mut cmd = Command::new(binary);
-            cmd.args(args)
-                .stdout(std::process::Stdio::inherit())
-                .stderr(std::process::Stdio::piped());
-            apply_managed_path(&mut cmd);
-            cmd.output()
-        })
-        .map_err(ScrapmfError::Io)?;
-        let status = out.status;
-        if !status.success() {
-            let stderr = String::from_utf8_lossy(&out.stderr);
-            let tail = stderr
-                .lines()
-                .rev()
-                .take(20)
-                .collect::<Vec<_>>()
-                .into_iter()
-                .rev()
-                .collect::<Vec<_>>()
-                .join("\n");
-            let tail = if tail.trim().is_empty() {
-                NO_STDERR.to_string()
-            } else {
-                tail
-            };
-            tracing::error!(binary = %binary, code = %crate::error::exit_code_label(status.code()), stderr = %tail, "backend failed");
-            return Err(ScrapmfError::BackendFailed {
-                name: binary.to_string(),
-                code: status.code(),
-                stderr: tail,
-            });
-        }
-        Ok(status)
+        let abort = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let _signals = super::cancellation::CancellationSignals::register(abort.clone())?;
+        Self::run_streaming_with_limits(
+            binary,
+            args,
+            &abort,
+            super::ProcessLimits::installation(),
+            &mut |line| println!("{line}"),
+            &mut |line| eprintln!("{line}"),
+        )
     }
 
     /// Run with stdout/stderr CAPTURED and streamed line-by-line to callbacks.
@@ -201,155 +145,55 @@ impl Executor {
         on_stdout_line: &mut dyn FnMut(&str),
         on_stderr_line: &mut dyn FnMut(&str),
     ) -> Result<std::process::ExitStatus, ScrapmfError> {
-        use std::io::{BufRead, BufReader};
-        use std::sync::atomic::Ordering;
-        use std::sync::mpsc::sync_channel;
-        use std::thread;
+        Self::run_streaming_with_limits(
+            binary,
+            args,
+            abort,
+            super::ProcessLimits::streaming(),
+            on_stdout_line,
+            on_stderr_line,
+        )
+    }
 
-        if abort.load(Ordering::Relaxed) {
-            return Err(ScrapmfError::Aborted);
-        }
-        if Self::find_binary(binary).is_none() {
-            return Err(ScrapmfError::BackendNotFound {
-                name: binary.to_string(),
-            });
-        }
-
-        let mut cmd = Command::new(binary);
-        cmd.args(args)
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped());
-        apply_managed_path(&mut cmd);
-        #[cfg(unix)]
-        {
-            use std::os::unix::process::CommandExt;
-            cmd.process_group(0);
-        }
-        let mut child = spawn_with_retry(&mut cmd).map_err(ScrapmfError::Io)?;
-
-        // Drain stderr on a helper thread; forward lines back via channel.
-        let stderr = child
-            .stderr
-            .take()
-            .ok_or_else(|| ScrapmfError::Io(std::io::Error::other("child stderr not captured")))?;
-        let (tx_err, rx_err) = sync_channel::<String>(1024);
-        thread::spawn(move || {
-            let reader = BufReader::new(stderr);
-            for line in reader.lines() {
-                match line {
-                    Ok(l) => {
-                        if tx_err.send(l).is_err() {
-                            break;
-                        }
-                    }
-                    Err(_) => break,
-                }
-            }
-        });
-
-        // Drain stdout on a helper thread too: gallery-dl only prints one
-        // stdout line per COMPLETED file, so reading stdout inline would block
-        // the main loop for minutes during large downloads and make the abort
-        // flag unresponsive (Ctrl+C appeared dead). With both streams on
-        // channels, the main loop can check `abort` every ~100ms.
-        let stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| ScrapmfError::Io(std::io::Error::other("child stdout not captured")))?;
-        let (tx_out, rx_out) = sync_channel::<String>(1024);
-        thread::spawn(move || {
-            let reader = BufReader::new(stdout);
-            for line in reader.lines() {
-                match line {
-                    Ok(l) => {
-                        if tx_out.send(l).is_err() {
-                            break;
-                        }
-                    }
-                    Err(_) => break,
-                }
-            }
-        });
-
-        // Shared stderr tail for the failure summary (built from forwarded lines).
-        let mut stderr_tail: std::collections::VecDeque<String> =
-            std::collections::VecDeque::with_capacity(40);
-
-        loop {
-            // Abort requested → kill child, drain stderr, report Aborted
-            if abort.load(Ordering::Relaxed) {
-                terminate_tree(&mut child);
-                while let Ok(line) = rx_err.try_recv() {
-                    on_stderr_line(&line);
-                }
-                return Err(ScrapmfError::Aborted);
-            }
-            // Drain any stderr lines that arrived.
-            for line in rx_err.try_iter().take(128) {
-                on_stderr_line(&line);
-                if stderr_tail.len() == 40 {
-                    stderr_tail.pop_front();
-                }
-                stderr_tail.push_back(line);
-            }
-            // Wait up to 100ms for a stdout line. The bounded wait is what
-            // keeps the abort check responsive during long silent downloads.
-            match rx_out.recv_timeout(std::time::Duration::from_millis(100)) {
-                Ok(next) => {
-                    let trimmed = next.trim_end_matches(['\n', '\r']);
-                    if !trimmed.is_empty() {
-                        on_stdout_line(trimmed);
-                    }
-                }
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
-                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                    // stdout EOF — drain stderr until the reader thread closes
-                    // its channel (its pipe hit EOF), with a hard 5s safety
-                    // deadline in case an orphaned grandchild keeps the pipe
-                    // open.
-                    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-                    loop {
-                        if abort.load(Ordering::Relaxed) {
-                            terminate_tree(&mut child);
-                            return Err(ScrapmfError::Aborted);
-                        }
-                        if std::time::Instant::now() >= deadline {
-                            break;
-                        }
-                        match rx_err.recv_timeout(std::time::Duration::from_millis(100)) {
-                            Ok(line) => {
-                                on_stderr_line(&line);
-                                if stderr_tail.len() == 40 {
-                                    stderr_tail.pop_front();
-                                }
-                                stderr_tail.push_back(line);
+    pub fn run_streaming_with_limits(
+        binary: &str,
+        args: &[OsString],
+        abort: &std::sync::atomic::AtomicBool,
+        limits: super::ProcessLimits,
+        on_stdout_line: &mut dyn FnMut(&str),
+        on_stderr_line: &mut dyn FnMut(&str),
+    ) -> Result<std::process::ExitStatus, ScrapmfError> {
+        use super::bounded::{Lines, Stream};
+        let mut stdout = Lines::default();
+        let mut stderr = Lines::default();
+        let mut stderr_tail = std::collections::VecDeque::with_capacity(40);
+        let mut command = Command::new(binary);
+        command.args(args);
+        apply_managed_path(&mut command);
+        let status =
+            super::bounded::execute(
+                &mut command,
+                limits,
+                abort,
+                &mut |source, bytes| match source {
+                    Stream::Stdout => {
+                        stdout.consume(bytes, limits.max_line_bytes, binary, &mut |line| {
+                            if !line.is_empty() {
+                                on_stdout_line(line);
                             }
-                            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
-                            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                                if std::time::Instant::now() >= deadline {
-                                    tracing::warn!(
-                                        "stderr reader did not close within 5s; draining stopped"
-                                    );
-                                    break;
-                                }
-                            }
-                        }
+                        })
                     }
-                    break;
-                }
-            }
-        }
-
-        let status = loop {
-            if abort.load(Ordering::Relaxed) {
-                terminate_tree(&mut child);
-                return Err(ScrapmfError::Aborted);
-            }
-            if let Some(status) = child.try_wait().map_err(ScrapmfError::Io)? {
-                break status;
-            }
-            thread::sleep(std::time::Duration::from_millis(100));
-        };
+                    Stream::Stderr => {
+                        stderr.consume(bytes, limits.max_line_bytes, binary, &mut |line| {
+                            on_stderr_line(line);
+                            if stderr_tail.len() == 40 {
+                                stderr_tail.pop_front();
+                            }
+                            stderr_tail.push_back(line.to_string());
+                        })
+                    }
+                },
+            )?;
         if !status.success() {
             tracing::error!(binary = %binary, code = %crate::error::exit_code_label(status.code()), "backend failed");
             let tail = stderr_tail
@@ -373,19 +217,50 @@ impl Executor {
 
     /// Run capturing output for --version etc., with truncating stderr.
     pub fn run_capturing(binary: &str, args: &[OsString]) -> Result<Output, ScrapmfError> {
-        let found = Self::find_binary(binary);
-        if found.is_none() {
-            return Err(ScrapmfError::BackendNotFound {
-                name: binary.to_string(),
-            });
+        let mut command = Command::new(binary);
+        command.args(args);
+        Self::capture_command(&mut command)
+    }
+
+    pub fn capture_command(command: &mut Command) -> Result<Output, ScrapmfError> {
+        Self::capture_with_policy(command, super::ProcessLimits::default())
+    }
+
+    pub fn capture_with_policy(
+        command: &mut Command,
+        limits: super::ProcessLimits,
+    ) -> Result<Output, ScrapmfError> {
+        let abort = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let _signals = super::cancellation::CancellationSignals::register(abort.clone())?;
+        if super::cancellation::received_signal() {
+            abort.store(true, std::sync::atomic::Ordering::Relaxed);
         }
-        let output = io_with_retry(|| {
-            let mut cmd = Command::new(binary);
-            cmd.args(args);
-            apply_managed_path(&mut cmd);
-            cmd.output()
-        })
-        .map_err(ScrapmfError::Io)?;
+        Self::capture_command_with_limits(command, limits, &abort)
+    }
+
+    pub fn capture_command_with_limits(
+        command: &mut Command,
+        limits: super::ProcessLimits,
+        abort: &std::sync::atomic::AtomicBool,
+    ) -> Result<Output, ScrapmfError> {
+        use super::bounded::Stream;
+        let binary = command.get_program().to_string_lossy().into_owned();
+        apply_managed_path(command);
+        command.stdin(std::process::Stdio::null());
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        let status = super::bounded::execute(command, limits, abort, &mut |source, bytes| {
+            match source {
+                Stream::Stdout => stdout.extend_from_slice(bytes),
+                Stream::Stderr => stderr.extend_from_slice(bytes),
+            }
+            Ok(())
+        })?;
+        let output = Output {
+            status,
+            stdout,
+            stderr,
+        };
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr).to_string();
             let truncated = stderr
@@ -411,6 +286,18 @@ impl Executor {
         }
         Ok(output)
     }
+
+    pub fn python_executable() -> anyhow::Result<std::path::PathBuf> {
+        let names = if cfg!(windows) {
+            ["python", "python3"]
+        } else {
+            ["python3", "python"]
+        };
+        names
+            .into_iter()
+            .find_map(Self::find_binary)
+            .ok_or_else(|| anyhow::anyhow!("Python is not installed; install Python 3 and retry"))
+    }
 }
 
 #[cfg(test)]
@@ -418,6 +305,30 @@ impl Executor {
 mod tests {
     use super::Executor;
     use std::ffi::OsString;
+
+    #[cfg(unix)]
+    #[test]
+    fn streaming_rejects_an_oversized_line_without_a_newline() {
+        let abort = std::sync::atomic::AtomicBool::new(false);
+        let result = Executor::run_streaming(
+            "sh",
+            &["-c".into(), "printf '%070000d' 0".into()],
+            &abort,
+            &mut |_| {},
+            &mut |_| {},
+        );
+        assert!(result.is_err(), "a line above 64 KiB must be rejected");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn captured_output_has_a_byte_limit_before_allocation_grows_unbounded() {
+        let result = Executor::run_capturing("sh", &["-c".into(), "printf '%018000000d' 0".into()]);
+        assert!(
+            result.is_err(),
+            "captured output above 16 MiB must be rejected"
+        );
+    }
 
     #[test]
     fn already_cancelled_streaming_does_not_resolve_or_spawn_a_backend() {

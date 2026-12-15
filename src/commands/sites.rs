@@ -11,6 +11,7 @@ pub fn run(command: Option<crate::cli::args::SiteCommands>) -> Result<()> {
                     match s.backend {
                         crate::sites::registry::BackendKind::GalleryDl => "gallery-dl",
                         crate::sites::registry::BackendKind::Threadstractor => "threadstractor",
+                        crate::sites::registry::BackendKind::Tikstractormf => "tikstractormf",
                     },
                     s.content_kinds.join(", ")
                 );

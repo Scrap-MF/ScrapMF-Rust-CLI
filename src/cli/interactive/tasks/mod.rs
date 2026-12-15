@@ -95,7 +95,14 @@ pub(super) fn tasks_menu() {
     // outcome of a wizard is reported where the user is actually looking.
     let mut notice: Option<String> = None;
     loop {
-        let tasks = config::load_tasks();
+        let loaded = config::load_tasks_with_diagnostics();
+        let details = loaded
+            .diagnostics
+            .iter()
+            .chain(&cfg.diagnostics)
+            .map(ToString::to_string)
+            .collect();
+        let tasks = loaded.entries;
         let mut names: Vec<String> = tasks.keys().cloned().collect();
         names.sort();
 
@@ -135,7 +142,7 @@ pub(super) fn tasks_menu() {
             Some(n) => crate::i18n::tf("tasks_with_notice", &[("notice", &n)]),
             None => crate::i18n::t("tasks"),
         };
-        let picked = match menu::pick_single(&context, entries) {
+        let picked = match menu::pick_single_details(&context, details, entries) {
             Step::Value(i) => i,
             // Nothing above this menu: Esc leaves.
             Step::Back | Step::Cancel => return,

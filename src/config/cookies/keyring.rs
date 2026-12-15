@@ -146,7 +146,10 @@ pub(super) fn kwallet_candidate_passwords(folders: &[&str], entry: &str) -> Vec<
                 if let Some(addr) = resolve_dbus_address() {
                     cmd.env("DBUS_SESSION_BUS_ADDRESS", addr);
                 }
-                let Ok(output) = cmd.output() else {
+                let Ok(output) = crate::process::Executor::capture_with_policy(
+                    &mut cmd,
+                    crate::process::ProcessLimits::probe(),
+                ) else {
                     continue;
                 };
                 if !output.status.success() {

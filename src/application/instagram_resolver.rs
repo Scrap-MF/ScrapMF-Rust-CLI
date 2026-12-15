@@ -4,7 +4,7 @@
 //! cookies the site is configured with (file or browser). No ID is ever
 //! logged or persisted; only the resolved username is used for paths.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 
@@ -41,45 +41,80 @@ pub fn resolve_instagram_username(
     if !is_id_like(&id) {
         anyhow::bail!("not an ID-like value");
     }
-    if let Ok(u) = resolve_via_ig_api(&id, cookies_file, cookies_browser) {
-        return Ok(u);
-    }
-    resolve_via_gallery_dl(&id, cookies_file, cookies_browser)
-}
-
-fn resolve_via_ig_api(
-    id: &str,
-    cookies_file: Option<&Path>,
-    cookies_browser: Option<&str>,
-) -> Result<String> {
-    if which::which("curl").is_err() {
-        anyhow::bail!("curl not found");
-    }
-    let temp_cookie: Option<std::path::PathBuf> = if let Some(p) = cookies_file {
-        Some(p.to_path_buf())
-    } else if let Some(browser) = cookies_browser {
-        let tmp_name = format!("__resolve_{}", std::process::id());
-        match crate::config::cookies::capture_chromium(
-            browser,
-            &["instagram".to_string()],
-            &tmp_name,
-        ) {
-            Ok((path, _)) => Some(path),
-            Err(_) => {
-                match crate::config::cookies::capture_firefox(&["instagram".to_string()], &tmp_name)
-                {
-                    Ok((path, _)) => Some(path),
-                    Err(e) => anyhow::bail!("cannot capture cookies for resolver: {e}"),
-                }
-            }
-        }
+    // Capture once and share the exact snapshot with both lookup methods.
+    // A failed explicit session must never fall back to another browser.
+    let captured = if cookies_file.is_none() {
+        cookies_browser.map(capture_browser).transpose()?
     } else {
         None
     };
+    let cookies_file = cookies_file.or_else(|| captured.as_ref().map(|c| c.path.as_path()));
+    if let Ok(u) = resolve_via_ig_api(&id, cookies_file) {
+        return Ok(u);
+    }
+    resolve_via_gallery_dl(&id, cookies_file)
+}
 
+// Only this owner may remove a captured profile. User-supplied paths never
+// enter this type, regardless of their name or location.
+struct CapturedCookies {
+    path: PathBuf,
+    _unique: tempfile::TempDir,
+}
+
+impl Drop for CapturedCookies {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+fn capture_browser(browser: &str) -> Result<CapturedCookies> {
+    anyhow::ensure!(
+        !browser.contains(':'),
+        "automatic capture of explicit browser profiles is unavailable; use a cookies file instead"
+    );
+    let channel = crate::browsers::resolve_channel(browser)
+        .ok_or_else(|| anyhow::anyhow!("unsupported browser; use a cookies file instead"))?;
+    let unique = tempfile::TempDir::new().context("create resolver cookie scope")?;
+    let name = format!(
+        "{}resolver-{}",
+        crate::config::cookies::AUTO_PROFILE_PREFIX,
+        unique
+            .path()
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+    );
+    let path = crate::config::cookies::profile_path(&name)
+        .context("cannot determine resolver cookie path")?;
+    anyhow::ensure!(!path.exists(), "resolver cookie path already exists");
+    // Own the generated path before capture, so an error also removes any
+    // partially completed snapshot. The random name is never a user profile.
+    let captured = CapturedCookies {
+        path,
+        _unique: unique,
+    };
+    let sites = ["instagram".to_string()];
+    let result = if channel.id == "firefox" {
+        crate::config::cookies::capture_firefox(&sites, &name)
+    } else {
+        crate::config::cookies::capture_chromium(channel.id, &sites, &name)
+    };
+    result.map_err(anyhow::Error::msg).with_context(|| {
+        format!(
+            "cannot capture cookies from {}; use a cookies file instead",
+            channel.id
+        )
+    })?;
+    Ok(captured)
+}
+
+fn resolve_via_ig_api(id: &str, cookies_file: Option<&Path>) -> Result<String> {
+    if which::which("curl").is_err() {
+        anyhow::bail!("curl not found");
+    }
     // Extract csrftoken for X-CSRFToken header if we have a Netscape file
-    let cookie_path_for_csrf: Option<&Path> = temp_cookie.as_deref().or(cookies_file);
-    let csrf_token = cookie_path_for_csrf
+    let csrf_token = cookies_file
         .and_then(|p| std::fs::read_to_string(p).ok())
         .and_then(|content| {
             for line in content.lines() {
@@ -118,12 +153,10 @@ fn resolve_via_ig_api(
             cmd.arg("-H").arg(format!("X-CSRFToken: {t}"));
         }
         cmd.arg(&base);
-        if let Some(ref c) = temp_cookie {
-            cmd.arg("--cookie").arg(c);
-        } else if let Some(p) = cookies_file {
+        if let Some(p) = cookies_file {
             cmd.arg("--cookie").arg(p);
         }
-        let out = match cmd.output() {
+        let out = match crate::process::Executor::capture_command(&mut cmd) {
             Ok(o) => o,
             Err(_) => continue,
         };
@@ -155,11 +188,6 @@ fn resolve_via_ig_api(
             }
         }
     }
-    if let Some(p) = &temp_cookie
-        && p.to_string_lossy().contains("__resolve_")
-    {
-        let _ = std::fs::remove_file(p);
-    }
     if let Some(u) = result {
         return Ok(u);
     }
@@ -167,11 +195,7 @@ fn resolve_via_ig_api(
 }
 
 #[allow(clippy::collapsible_if)]
-fn resolve_via_gallery_dl(
-    id: &str,
-    cookies_file: Option<&Path>,
-    cookies_browser: Option<&str>,
-) -> Result<String> {
+fn resolve_via_gallery_dl(id: &str, cookies_file: Option<&Path>) -> Result<String> {
     let exe = crate::application::backend::gallery_dl_executable()
         .context("gallery-dl not available for resolver")?;
     let url = format!("https://www.instagram.com/{id}/");
@@ -180,10 +204,6 @@ fn resolve_via_gallery_dl(
     if let Some(f) = cookies_file {
         args.push(std::ffi::OsString::from("--cookies"));
         args.push(f.as_os_str().to_owned());
-    }
-    if let Some(b) = cookies_browser {
-        args.push(std::ffi::OsString::from("--cookies-from-browser"));
-        args.push(std::ffi::OsString::from(b));
     }
     args.push(std::ffi::OsString::from(url));
     let out = crate::process::Executor::run_capturing(&exe.to_string_lossy(), &args)

@@ -4,7 +4,9 @@ use crate::application::planner::ScrapeJob;
 use crate::config;
 
 use super::Step;
-use super::report::{format_job_outcome, integrity_report_lines, report_job_outcome};
+use super::report::{
+    format_job_outcome, integrity_report_lines, record_integrity_failures, report_job_outcome,
+};
 
 pub(super) fn execute_batch(requests: Vec<ScrapeJob>, cfg: &config::Config) -> Step<()> {
     if requests.is_empty() {
@@ -15,6 +17,10 @@ pub(super) fn execute_batch(requests: Vec<ScrapeJob>, cfg: &config::Config) -> S
     // accounts on other sites. Use the same router as the command preview.
     let mut requests = requests;
     requests.retain(|(request, site, user, _)| {
+        if let Err(error) = cfg.validate_selection(request.preset.as_deref()) {
+            crate::output::print_error(&error.to_string());
+            return false;
+        }
         let missing = std::iter::once(&request.url)
             .chain(&request.extra_urls)
             .map(|url| crate::application::scraper::provider_for_url(url))
@@ -151,17 +157,46 @@ pub(super) fn execute_batch(requests: Vec<ScrapeJob>, cfg: &config::Config) -> S
                         }
                     }),
                 };
-                let result = crate::application::scraper::scrape_with_hooks(
+                let mut result = crate::application::scraper::scrape_with_hooks(
                     req,
                     false,
                     Some(&mut hooks),
                     &abort,
                 );
+                drop(hooks);
+                let job_paths = downloaded_by_job[i]
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .clone();
+                let mut integrity_lines = Vec::new();
+                if result.is_ok() {
+                    let out_dir = crate::config::expand_output_dir(
+                        req.output.as_ref().unwrap_or(&cfg.general.output_dir),
+                    );
+                    let (checked, issues) =
+                        crate::application::integrity::verify_run(&job_paths, Some(&out_dir));
+                    record_integrity_failures(&mut result, &issues);
+                    if let Some(summary) =
+                        crate::application::integrity::quality_summary(&job_paths)
+                    {
+                        integrity_lines.push((false, summary));
+                    }
+                    integrity_lines.extend(integrity_report_lines(checked, &issues));
+                }
                 let mut failed = false;
                 {
                     let mut st = state.lock().unwrap_or_else(|p| p.into_inner());
                     match &result {
-                        Ok(_) => st.finish_ok(i),
+                        Ok(outcome)
+                            if outcome.status()
+                                == crate::application::scraper::OutcomeStatus::Success =>
+                        {
+                            st.finish_ok(i)
+                        }
+                        Ok(_) => {
+                            st.finish_failed(i, "download completed with partial failures");
+                            failed = true;
+                        }
                         Err(e) => {
                             if crate::error::is_aborted(e) {
                                 st.cancel_from(i);
@@ -183,29 +218,7 @@ pub(super) fn execute_batch(requests: Vec<ScrapeJob>, cfg: &config::Config) -> S
                 let log_path = runlog.borrow().path.display().to_string();
                 drop(runlog);
                 let mut rep = lines;
-                // Taken once and reused: the scan needs the same paths, and
-                // locking the job's list twice risks seeing it mid-write.
-                let job_paths = downloaded_by_job[i]
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .clone();
-                // Post-run integrity: only meaningful when the scrape actually
-                // succeeded, and never on a cancelled run — a half-finished
-                // download would report every remaining file as truncated.
-                if result.is_ok() && !was_cancelled {
-                    let paths = &job_paths;
-                    let out_dir = crate::config::expand_output_dir(
-                        req.output.as_ref().unwrap_or(&cfg.general.output_dir),
-                    );
-                    let (checked, issues) =
-                        crate::application::integrity::verify_run(paths, Some(&out_dir));
-                    if let Some(summary) = crate::application::integrity::quality_summary(paths) {
-                        rep.push((false, format!("quality: {summary}")));
-                    }
-                    for (error, text) in integrity_report_lines(checked, &issues) {
-                        rep.push((error, text));
-                    }
-                }
+                rep.extend(integrity_lines);
                 // Termux MediaScan — one scan per finished download, narrowed to
                 // the tree this job actually wrote (quick/saved/url)
                 if result.is_ok() {
@@ -249,7 +262,33 @@ pub(super) fn execute_batch(requests: Vec<ScrapeJob>, cfg: &config::Config) -> S
             username,
             req.url
         );
-        let result = crate::application::scraper::scrape_with_hooks(&req, false, None, &abort);
+        let mut paths = Vec::new();
+        let mut hooks = crate::application::scraper::ScrapeHooks {
+            on_steps_plan: None,
+            on_step: None,
+            on_file: Box::new(|line| {
+                println!("{line}");
+                paths.push(line.to_string());
+            }),
+            on_log: Box::new(|line| eprintln!("{line}")),
+        };
+        let mut result =
+            crate::application::scraper::scrape_with_hooks(&req, false, Some(&mut hooks), &abort);
+        drop(hooks);
+        if result.is_ok() {
+            let dir = crate::config::expand_output_dir(
+                req.output.as_ref().unwrap_or(&cfg.general.output_dir),
+            );
+            let (checked, issues) = crate::application::integrity::verify_run(&paths, Some(&dir));
+            record_integrity_failures(&mut result, &issues);
+            for (stderr, line) in integrity_report_lines(checked, &issues) {
+                if stderr {
+                    eprintln!("{line}");
+                } else {
+                    println!("{line}");
+                }
+            }
+        }
         report_job_outcome(&result, &site, &username);
         if result.as_ref().is_err_and(crate::error::is_aborted) {
             return Step::Cancel;
@@ -258,9 +297,7 @@ pub(super) fn execute_batch(requests: Vec<ScrapeJob>, cfg: &config::Config) -> S
             let dir = crate::config::expand_output_dir(
                 req.output.as_ref().unwrap_or(&cfg.general.output_dir),
             );
-            // No per-file ledger on this path, so the whole output dir is the
-            // honest answer.
-            let _ = crate::application::media_scan::maybe_scan(&dir, None);
+            let _ = crate::application::media_scan::maybe_scan(&dir, Some(&paths));
         }
     }
     Step::Value(())

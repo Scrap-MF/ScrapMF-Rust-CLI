@@ -5,6 +5,9 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Config {
+    /// Rejected layered inputs, retained for diagnostics and fail-closed selection.
+    #[serde(skip)]
+    pub diagnostics: Vec<super::LayerDiagnostic>,
     #[serde(default)]
     pub general: General,
     #[serde(default)]

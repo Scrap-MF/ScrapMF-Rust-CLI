@@ -112,11 +112,11 @@ pub fn is_cookie_noise(line: &str) -> bool {
 }
 
 pub fn is_threads_url(url: &str) -> bool {
-    url.contains("threads.com") || url.contains("threads.net")
+    super::routing::backend_for_url(url) == crate::sites::registry::BackendKind::Threadstractor
 }
 
 pub fn is_tiktok_url(url: &str) -> bool {
-    url.contains("tiktok.com")
+    super::routing::backend_for_url(url) == crate::sites::registry::BackendKind::Tikstractormf
 }
 
 /// Short process name for a sub-extractor URL — dashboard progress label.

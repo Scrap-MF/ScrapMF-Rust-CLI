@@ -7,7 +7,7 @@
 *.swo
 *~
 /downloads/
-.agent
+.agents
 /dump/
 review.md
 # Local architecture notes

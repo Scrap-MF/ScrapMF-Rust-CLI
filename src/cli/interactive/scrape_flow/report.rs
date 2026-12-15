@@ -1,3 +1,23 @@
+pub(super) fn record_integrity_failures(
+    result: &mut anyhow::Result<crate::application::scraper::ScrapeOutcome>,
+    issues: &[(
+        std::path::PathBuf,
+        crate::application::integrity::IntegrityIssue,
+    )],
+) {
+    let count = issues
+        .iter()
+        .filter(|(_, issue)| issue.remedy() != crate::application::integrity::Remedy::LeaveIt)
+        .count();
+    if count > 0
+        && let Ok(outcome) = result
+    {
+        outcome
+            .failed
+            .push(format!("integrity check failed for {count} file(s)"));
+    }
+}
+
 /// Render the integrity report as `(to_stderr, text)` lines.
 pub(super) fn integrity_report_lines(
     checked: usize,
@@ -72,7 +92,7 @@ pub(super) fn format_job_outcome(
     let mut push = |stderr: bool, msg: String| out.push((stderr, msg));
     match result {
         Ok(outcome) => {
-            if outcome.success_count > 0 {
+            if outcome.status() == crate::application::scraper::OutcomeStatus::Success {
                 push(
                     false,
                     format!(
@@ -137,5 +157,50 @@ pub(super) fn report_job_outcome(
         } else {
             println!("{line}");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::application::integrity::IntegrityIssue;
+    use crate::application::scraper::{OutcomeStatus, ScrapeOutcome};
+
+    #[test]
+    fn incomplete_or_unknown_integrity_never_reports_a_successful_job() {
+        for issue in [
+            IntegrityIssue::Empty,
+            IntegrityIssue::PartialFile,
+            IntegrityIssue::MissingMoov,
+            IntegrityIssue::Unreadable,
+        ] {
+            let mut result = Ok(ScrapeOutcome {
+                success_count: 1,
+                ..Default::default()
+            });
+            record_integrity_failures(&mut result, &[("media".into(), issue)]);
+            assert_eq!(
+                result.as_ref().map(|o| o.status()).ok(),
+                Some(OutcomeStatus::Partial)
+            );
+            assert!(
+                !format_job_outcome(&result, "site", "account")
+                    .iter()
+                    .any(|(_, line)| line.starts_with('✔'))
+            );
+        }
+    }
+
+    #[test]
+    fn codec_compatibility_warning_leaves_a_successful_job_successful() {
+        let mut result = Ok(ScrapeOutcome {
+            success_count: 1,
+            ..Default::default()
+        });
+        record_integrity_failures(&mut result, &[("media".into(), IntegrityIssue::HevcCodec)]);
+        assert_eq!(
+            result.as_ref().map(|o| o.status()).ok(),
+            Some(OutcomeStatus::Success)
+        );
     }
 }

@@ -15,7 +15,7 @@ pub use diagnostics::{
     is_instagram_posts_pass, is_private_warning, is_rate_limited, is_threads_url, is_tiktok_url,
     sub_url_label,
 };
-pub use models::{OutcomeStatus, ScrapeOutcome, ScrapeRequest};
+pub use models::{OutcomeStatus, ScrapeFailure, ScrapeOutcome, ScrapeRequest};
 pub use routing::provider_for_url;
 pub use service::{ScrapeHooks, scrape, scrape_with_hooks, scrapmf_root};
 pub use validation::{

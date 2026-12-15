@@ -179,6 +179,44 @@ scrapmf scrape "https://www.instagram.com/sbtn_mf/" --output ~/pictures/sbtn_mf
 More options: `-v` for progress, `-vv` for debug detail. Exit codes are `0`
 success, `1` error, `2` missing subcommand, `130` cancelled with <kbd>Ctrl</kbd>+<kbd>C</kbd>.
 
+#### JSON output
+
+Use `--json` with `scrape` or `doctor`. Other commands reject the flag with
+exit code `2` before initialization. Argument syntax errors also go to stderr
+with exit code `2`; help and version output remain human-readable.
+
+For example, to inspect a gallery without downloading:
+
+```bash
+scrapmf scrape "https://www.instagram.com/ACCOUNT/" --dry-run --json
+```
+
+Replace `ACCOUNT` with the account name. Scrape writes one JSON document to
+stdout, including on validation failure, backend failure, or cancellation.
+Progress and diagnostics use stderr.
+
+The document includes `schema_version` (`1`), `status`, `exit_code`,
+`success_count`, `failed`, `skipped`, `challenge_failures`, `files`,
+`integrity`, `diagnostics`, and `error`. Existing clients can ignore additional
+fields. Status values are `success` (exit `0`), `partial` or `failed` (exit `1`),
+and `cancelled` (exit `130`). Reported files remain in the document if a backend
+fails after producing them.
+
+`integrity` includes a checked-file count and issues with a path, kind, and
+recommended remedy. Incomplete files or unreadable media make the run partial;
+an HEVC compatibility warning alone does not. These checks are heuristics, not
+a guarantee that every media file can be decoded.
+
+Rejected configuration layers appear in diagnostics with their path and cause,
+without their source contents. Fix invalid site or preset layers before automatic
+selection; ScrapMF does not silently replace them with defaults. A valid explicit
+`--preset` can select an unaffected entry when rejected layers have known names.
+Bare domain patterns match the URL's host, not query text or lookalike domains.
+URL patterns match the host and path-component prefix. Automatic selection uses
+the longest matching pattern, with the entry name as a stable tie-breaker.
+Configuration directory traversal does not follow nested directory symlinks and
+is limited to 32 levels and 4,096 entries; layered TOML files are limited to 1 MiB.
+
 ---
 
 ## Logged-in content

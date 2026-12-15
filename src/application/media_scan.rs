@@ -175,7 +175,7 @@ pub fn maybe_scan(dir: &Path, downloaded: Option<&[String]>) -> ScanOutcome {
         .map(std::path::PathBuf::from)
         .or_else(|| which::which("termux-media-scan").ok());
     let Some(bin) = bin else {
-        crate::output::print_warn(&crate::i18n::t("termux_media_scan_not_found"));
+        eprintln!("{}", crate::i18n::t("termux_media_scan_not_found"));
         tracing::warn!(
             "termux-scan enabled but termux-media-scan not found — install termux:api app + pkg install termux-api"
         );
@@ -214,10 +214,13 @@ pub fn maybe_scan(dir: &Path, downloaded: Option<&[String]>) -> ScanOutcome {
         }
     };
 
-    crate::output::print_info(&crate::i18n::tf(
-        "media_scan_running",
-        &[("path", &target.display().to_string())],
-    ));
+    eprintln!(
+        "{}",
+        crate::i18n::tf(
+            "media_scan_running",
+            &[("path", &target.display().to_string())],
+        )
+    );
     run_scan(&bin, &target)
 }
 
@@ -226,27 +229,23 @@ pub fn maybe_scan(dir: &Path, downloaded: Option<&[String]>) -> ScanOutcome {
 /// `-r` is not optional: MediaStore only indexes files sitting directly in the
 /// given path, and every download lands in `<output>/<account>/<kind>/`.
 fn run_scan(bin: &Path, target: &Path) -> ScanOutcome {
-    // Retry transient ETXTBSY (os error 26) that can occur when spawning a
-    // freshly written binary under heavy parallel test execution.
-    const ETXTBSY: i32 = 26;
-    let mut attempts = 0;
-    let status = loop {
-        match std::process::Command::new(bin)
-            .arg("-r")
-            .arg(target)
-            .status()
-        {
-            Err(e) if e.raw_os_error() == Some(ETXTBSY) && attempts < 50 => {
-                attempts += 1;
-                std::thread::sleep(std::time::Duration::from_millis(2));
-            }
-            other => break other,
+    let status = crate::process::Executor::capture_command(
+        std::process::Command::new(bin).arg("-r").arg(target),
+    )
+    .map(|output| {
+        // Scanner output is progress, not scrape data.
+        if !output.stdout.is_empty() {
+            eprint!("{}", String::from_utf8_lossy(&output.stdout));
         }
-    };
+        if !output.stderr.is_empty() {
+            eprint!("{}", String::from_utf8_lossy(&output.stderr));
+        }
+        output.status
+    });
     match status {
         Ok(s) if s.success() => {
             tracing::info!(dir=%target.display(), "termux media scan done");
-            crate::output::print_info(&crate::i18n::t("media_scan_done"));
+            eprintln!("{}", crate::i18n::t("media_scan_done"));
             ScanOutcome::Done
         }
         Ok(s) => {
@@ -257,6 +256,7 @@ fn run_scan(bin: &Path, target: &Path) -> ScanOutcome {
             ));
             ScanOutcome::NonZero(s.code())
         }
+        Err(crate::error::ScrapmfError::BackendFailed { code, .. }) => ScanOutcome::NonZero(code),
         Err(e) => {
             tracing::warn!(dir=%target.display(), error=%e, "termux-media-scan failed");
             crate::output::print_error(&crate::i18n::tf(

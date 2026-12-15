@@ -85,6 +85,7 @@ pub fn scrape_with_hooks(
     mut hooks: Option<&mut ScrapeHooks>,
     abort: &std::sync::atomic::AtomicBool,
 ) -> anyhow::Result<ScrapeOutcome> {
+    crate::config::load()?.validate_selection(req.preset.as_deref())?;
     validate_extra_args(&req.extra_args)?;
     if let Some(ref f) = req.cookies_file {
         validate_cookies_file(f)?;
@@ -115,7 +116,11 @@ pub fn scrape_with_hooks(
         req.extra_args.retain(|arg| arg != "--archive");
     }
 
-    let _captured_session = super::session::prepare_browser_session(&mut req)?;
+    let captured_session = super::session::prepare_browser_session(&mut req);
+    if abort.load(std::sync::atomic::Ordering::Relaxed) {
+        return Err(ScrapmfError::Aborted.into());
+    }
+    let _captured_session = captured_session?;
 
     let mut archive_keys: std::collections::HashSet<String> = Default::default();
     // (our entries JSONL, the store this provider was actually given)
@@ -321,10 +326,17 @@ pub fn scrape_with_hooks(
         return Err(match archive_error {
             Some(archive_error) => error.context(format!("{archive_error:#}")),
             None => error,
-        });
+        }
+        .context(super::models::ScrapeFailure {
+            outcome,
+            message: "download cancelled".into(),
+        }));
     }
     if let Some(error) = archive_error {
-        return Err(error);
+        return Err(error.context(super::models::ScrapeFailure {
+            outcome,
+            message: "download archive finalization failed".into(),
+        }));
     }
     ensure_success(&outcome)?;
     Ok(outcome)

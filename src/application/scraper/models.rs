@@ -1,10 +1,18 @@
 //! Application DTOs: backend options intentionally do not belong in the domain.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize)]
 pub struct ScrapeOutcome {
     pub success_count: usize,
     pub failed: Vec<String>,
     pub skipped: Vec<String>,
     pub challenge_failures: usize,
+}
+
+/// Retain completed work and per-extractor failures on an unsuccessful return.
+#[derive(Debug, thiserror::Error)]
+#[error("{message}")]
+pub struct ScrapeFailure {
+    pub outcome: ScrapeOutcome,
+    pub message: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

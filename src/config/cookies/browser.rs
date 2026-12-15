@@ -15,7 +15,7 @@ use super::metadata::{domains_for_site, parse_source_metadata};
 use super::profiles::{delete_profile_at, sanitize_name};
 #[cfg(test)]
 use super::{AUTO_PROFILE_PREFIX, parse_netscape};
-use super::{StoredCookie, profile_path, save_profile, to_netscape_with_source};
+use super::{profile_path, save_profile, to_netscape_with_source};
 #[cfg(test)]
 use super::{resolve_session, to_netscape};
 use std::path::{Path, PathBuf};
@@ -45,10 +45,7 @@ fn newest_firefox_cookie_db() -> Option<PathBuf> {
 /// Extract cookies for `domains` from the most recent Firefox cookies.sqlite
 /// (unencrypted SQLite, read from a copy so browser locks never matter).
 ///
-/// Uses external readers instead of linking SQLite C code — keeps every
-/// release target cross-compilable with zero C in the tree:
-///   1. the `sqlite3` CLI, if present;
-///   2. python3's stdlib `sqlite3` module otherwise.
+/// Uses bundled SQLite; no Python or sqlite3 executable is required.
 pub fn capture_firefox(sites: &[String], profile_name: &str) -> Result<(PathBuf, usize), String> {
     if sites.is_empty() {
         return Err("no networks selected".to_string());
@@ -69,37 +66,7 @@ pub fn capture_firefox(sites: &[String], profile_name: &str) -> Result<(PathBuf,
     crate::config::fs::restrict_perms(&tmp, false);
 
     let result = (|| {
-        let rows = sqlite_read_rows(
-            &tmp,
-            "host,name,value,path,COALESCE(expiry,0),isSecure,isHttpOnly",
-            "moz_cookies",
-        )?;
-        let mut cookies: Vec<StoredCookie> = Vec::new();
-        for row in rows {
-            if row.len() != 7 || row[1].is_empty() {
-                continue;
-            }
-            let Ok(expires) = row[4].parse::<i64>() else {
-                continue;
-            };
-            let cookie = StoredCookie {
-                encrypted_value: Vec::new(),
-                domain: row[0].clone(),
-                include_subdomains: true,
-                path: row[3].clone(),
-                secure: row[5] == "1",
-                expires,
-                name: row[1].clone(),
-                value: row[2].clone(),
-                http_only: row[6] == "1",
-            };
-            if domains
-                .iter()
-                .any(|d| cookie.domain == *d || cookie.domain.ends_with(&format!(".{d}")))
-            {
-                cookies.push(cookie);
-            }
-        }
+        let cookies = super::firefox::read_cookies(&tmp, &domains)?;
         if cookies.is_empty() {
             return Err(format!(
                 "no cookies found for {} in this Firefox session — open the \
@@ -168,14 +135,14 @@ pub(super) fn sqlite_read_rows(
     // user got "no cookies could be decrypted", blaming their cookies instead
     // of the missing tool. `-noheader` alone is the correct way to emit bare
     // rows.
-    if let Ok(out) = std::process::Command::new("sqlite3")
-        .arg("-noheader")
-        .arg("-separator")
-        .arg("\t")
-        .arg(db_copy)
-        .arg(&sql)
-        .output()
-        && out.status.success()
+    if let Ok(out) = crate::process::Executor::capture_command(
+        std::process::Command::new("sqlite3")
+            .arg("-noheader")
+            .arg("-separator")
+            .arg("\t")
+            .arg(db_copy)
+            .arg(&sql),
+    ) && out.status.success()
         && !out.stdout.is_empty()
     {
         return Ok(tsv_to_rows(&String::from_utf8_lossy(&out.stdout)));
@@ -186,13 +153,13 @@ pub(super) fn sqlite_read_rows(
 c = sqlite3.connect(sys.argv[1])\n\
 [print(*r, sep='\t') for r in c.execute(sys.argv[2])]";
     for py in ["python3", "python"] {
-        if let Ok(out) = std::process::Command::new(py)
-            .arg("-c")
-            .arg(script)
-            .arg(db_copy)
-            .arg(&sql)
-            .output()
-        {
+        if let Ok(out) = crate::process::Executor::capture_command(
+            std::process::Command::new(py)
+                .arg("-c")
+                .arg(script)
+                .arg(db_copy)
+                .arg(&sql),
+        ) {
             if out.status.success() {
                 let text = String::from_utf8_lossy(&out.stdout).into_owned();
                 if !text.trim().is_empty() {

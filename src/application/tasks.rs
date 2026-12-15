@@ -18,6 +18,7 @@ pub fn prepare_task(task: &Task, config: &Config) -> PreparedTask {
             let account = &saved.account;
             let username = account.username.as_deref().unwrap_or("").trim();
             let result = (|| -> anyhow::Result<Vec<ScrapeJob>> {
+                config.validate_selection(Some(site))?;
                 anyhow::ensure!(!username.is_empty(), "missing username");
                 let kinds = kinds_for_site(site, &saved.kinds.iter().cloned().collect());
                 anyhow::ensure!(!kinds.is_empty(), "no supported content selected");

@@ -20,6 +20,7 @@ use crate::config::{
 pub enum BackendKind {
     GalleryDl,
     Threadstractor,
+    Tikstractormf,
 }
 
 #[derive(Debug, Clone)]
@@ -83,7 +84,7 @@ pub const TIKTOK: SiteSpec = SiteSpec {
     display: "TikTok",
     domains: &["tiktok.com"],
     patterns: &["tiktok.com"],
-    backend: BackendKind::GalleryDl,
+    backend: BackendKind::Tikstractormf,
     ensure_fn: ensure_tiktok_site,
     content_kinds: &["All", "Videos", "Photos", "Stories", "Profile"],
     url_templates: &[

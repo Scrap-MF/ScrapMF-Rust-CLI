@@ -63,6 +63,8 @@ fn enable_windows_utf8_console() {
     // of calling the Win32 API directly; `chcp` updates the active console.
     let _ = std::process::Command::new("cmd")
         .args(["/C", "chcp", "65001"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
         .status();
 }
 
@@ -70,8 +72,28 @@ fn main() -> Result<()> {
     #[cfg(windows)]
     enable_windows_utf8_console();
     let cli = Cli::parse();
+    if cli.json
+        && !matches!(
+            cli.command,
+            Some(Commands::Scrape { .. } | Commands::Doctor)
+        )
+    {
+        Cli::command()
+            .error(
+                clap::error::ErrorKind::ArgumentConflict,
+                "--json is supported only by scrape and doctor",
+            )
+            .exit();
+    }
     init_tracing(cli.verbose);
+    let result = run(cli);
+    if result.as_ref().is_err_and(scrapmf::error::is_aborted) {
+        std::process::exit(130);
+    }
+    result
+}
 
+fn run(cli: Cli) -> Result<()> {
     match cli.command {
         Some(Commands::Scrape {
             url,

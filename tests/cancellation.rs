@@ -5,6 +5,15 @@ use std::os::unix::fs::PermissionsExt;
 
 #[test]
 fn spanish_dashboard_cancel_returns_130_and_preserves_archive() {
+    dashboard_cancellation(false);
+}
+
+#[test]
+fn external_sigterm_closes_dashboard_without_enter_and_preserves_archive() {
+    dashboard_cancellation(true);
+}
+
+fn dashboard_cancellation(os_signal: bool) {
     let dir = tempfile::tempdir().expect("tempdir");
     let backend = dir.path().join("fake-gallery-dl");
     std::fs::write(&backend, r#"#!/usr/bin/env python3
@@ -26,7 +35,7 @@ time.sleep(60)
     let ready = dir.path().join("ready");
     let driver = r#"
 import errno, fcntl, os, pty, select, signal, struct, sys, termios, time
-binary, output, ready = sys.argv[1:]
+binary, output, ready, os_signal = sys.argv[1:]
 pid, terminal = pty.fork()
 if pid == 0:
     os.execv(binary, [binary, "scrape", "https://www.instagram.com/person/", "--output", output])
@@ -43,9 +52,12 @@ try:
             assert os.waitstatus_to_exitcode(status) == 130, (status, cancelled, transcript.decode(errors="replace")[-6000:])
             break
         if not cancelled and os.path.exists(ready):
-            os.write(terminal, b"\x03")
+            if os_signal == "true":
+                os.kill(pid, signal.SIGTERM)
+            else:
+                os.write(terminal, b"\x03")
             cancelled = True
-        elif cancelled:
+        elif cancelled and os_signal != "true":
             # The dashboard intentionally waits for Enter after its worker stops.
             os.write(terminal, b"\r")
         if select.select([terminal], [], [], 0.1)[0]:
@@ -76,6 +88,7 @@ finally:
         .args(["-c", driver, env!("CARGO_BIN_EXE_scrapmf")])
         .arg(dir.path().join("media"))
         .arg(&ready)
+        .arg(os_signal.to_string())
         .env("SCRAPMF_GALLERY_DL", backend)
         .env("SCRAPMF_TEST_READY", ready)
         .env("XDG_CONFIG_HOME", dir.path().join("config"))

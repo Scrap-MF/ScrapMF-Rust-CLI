@@ -612,7 +612,7 @@ mod tests {
             Ok(_) => return,
         };
         assert!(
-            err.contains("sqlite3") && err.contains("python3"),
+            err.contains("sqlite3") && err.contains("python"),
             "error must name both readers: {err}"
         );
         if err.contains("cannot read the cookies database") {
