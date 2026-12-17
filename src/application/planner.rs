@@ -109,7 +109,7 @@ fn plan_account(context: &AccountCtx, tiktok_enabled: bool) -> Result<Vec<Scrape
         for (kind, label, flag) in [
             (ContentKind::Videos, "videos", Some("--videos-only")),
             (ContentKind::Photos, "photos", Some("--photos-only")),
-            (ContentKind::Stories, "stories", Some("--only-stories")),
+            (ContentKind::Stories, "stories", Some("--stories-only")),
             (ContentKind::Profile, "profile", None),
         ] {
             if !context.kinds.contains(&kind) {
@@ -259,6 +259,13 @@ mod tests {
         assert_eq!(jobs.len(), 4);
         assert!(jobs[0].0.url.ends_with("/posts"));
         assert!(
+            jobs[0]
+                .0
+                .extra_args
+                .iter()
+                .any(|arg| arg == "--videos-only")
+        );
+        assert!(
             jobs[1]
                 .0
                 .extra_args
@@ -266,6 +273,13 @@ mod tests {
                 .any(|arg| arg == "--photos-only")
         );
         assert!(jobs[2].0.url.ends_with("/stories"));
+        assert!(
+            jobs[2]
+                .0
+                .extra_args
+                .iter()
+                .any(|arg| arg == "--stories-only")
+        );
         assert!(jobs[3].0.url.ends_with("/avatar"));
         assert!(jobs[3].0.profile_pic_only);
         for (request, ..) in jobs {

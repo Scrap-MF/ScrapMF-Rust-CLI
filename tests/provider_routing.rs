@@ -82,8 +82,10 @@ fn plugin_403_never_retries_via_gallery_dl_or_repeats_the_plugin() {
         for dry_run in [true, false] {
             let root = tempfile::tempdir().expect("tempdir");
             let managed = root.path().join("data/scrapmf/bin");
-            std::fs::create_dir_all(root.path().join(format!("data/scrapmf/plugins/{id}/venv")))
-                .expect("enabled plugin");
+            let plugin_dir = root.path().join(format!("data/scrapmf/plugins/{id}"));
+            let venv_bin = plugin_dir.join("venv/bin").join(executable);
+            script(&venv_bin, "exit 0");
+            std::fs::write(plugin_dir.join("version"), "test\n").expect("version marker");
             script(
                 &managed.join(executable),
                 r#"printf 'called\n' >> "$SCRAPMF_TEST_PLUGIN_CALLS"

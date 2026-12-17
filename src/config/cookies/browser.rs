@@ -62,7 +62,7 @@ pub fn capture_firefox(sites: &[String], profile_name: &str) -> Result<(PathBuf,
     // users cannot guess or pre-create the path (symlink/TOCTOU hardening).
     let tmp_dir = tempfile::TempDir::new().map_err(|e| format!("create temp dir: {e}"))?;
     let tmp = tmp_dir.path().join("cookies.sqlite");
-    std::fs::copy(&db, &tmp).map_err(|e| format!("copy cookies db: {e}"))?;
+    super::firefox::snapshot_database(&db, &tmp)?;
     crate::config::fs::restrict_perms(&tmp, false);
 
     let result = (|| {

@@ -3,7 +3,9 @@
 //! gallery-dl keeps its own archive table and scrapmf mirrors it into
 //! `archive/<site>/<account>.jsonl` by seeding a disposable sqlite cache and
 //! draining it back. Threads/TikTok plugins keep their own append-only ledger
-//! at `<dest>/.archive/dedup.jsonl`, keyed by `(post_id, index)`.
+//! at `<dest>/.archive/dedup.jsonl`, keyed by `(post_id, index)`. TikTok 1.6.0
+//! also writes an optional `version` revision field; ScrapMF intentionally
+//! tracks the stable item identity and ignores that auxiliary field.
 //!
 //! scrapmf stays the owner of the canonical record, so the two are bridged:
 //!
@@ -84,6 +86,8 @@ fn parse_ledger_line(line: &str) -> Option<(String, i64)> {
     if post_id.is_empty() {
         return None;
     }
+    // TikTok 1.6.0 uses `version` to distinguish mutable resources such as
+    // profile pictures. It does not change the canonical post/media identity.
     let index = match v.get("index") {
         None => 1,
         Some(i) => i.as_i64()?,
@@ -247,6 +251,8 @@ mod tests {
         let body = concat!(
             r#"{"post_id":"AAA","index":1,"path":"/m/AAA_1.jpg","t":1756000000}"#,
             "\n",
+            r#"{"post_id":"REV","index":2,"version":"ab12cd34","path":"/m/REV.jpg"}"#,
+            "\n",
             r#"{"post_id":"BBB"}"#,
             "\n",
             "{ not json\n",
@@ -259,9 +265,14 @@ mod tests {
         std::fs::write(&ledger, body).unwrap();
 
         let out = drain("threads", &ledger).unwrap();
-        assert_eq!(out.len(), 2, "AAA_1 and BBB_1 (index defaults to 1)");
+        assert_eq!(
+            out.len(),
+            3,
+            "reads versioned TikTok records, and BBB defaults to index 1"
+        );
         assert!(out.contains("threads AAA_1"));
         assert!(out.contains("threads BBB_1"));
+        assert!(out.contains("threads REV_2"));
     }
 
     #[test]

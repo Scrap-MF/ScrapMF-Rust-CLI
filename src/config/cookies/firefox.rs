@@ -2,6 +2,24 @@
 use super::StoredCookie;
 use std::path::Path;
 
+/// Make a consistent SQLite snapshot. The online backup API includes committed
+/// WAL pages and avoids racing separate copies of the database and WAL files.
+pub(super) fn snapshot_database(source: &Path, destination: &Path) -> Result<(), String> {
+    let source = rusqlite::Connection::open_with_flags(
+        source,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(|error| format!("cannot open Firefox cookie database: {error}"))?;
+    source
+        .busy_timeout(std::time::Duration::from_secs(2))
+        .map_err(|error| format!("cannot configure Firefox cookie database: {error}"))?;
+    let mut destination = rusqlite::Connection::open(destination)
+        .map_err(|error| format!("cannot create Firefox cookie snapshot: {error}"))?;
+    rusqlite::backup::Backup::new(&source, &mut destination)
+        .and_then(|backup| backup.run_to_completion(64, std::time::Duration::from_millis(25), None))
+        .map_err(|error| format!("cannot snapshot Firefox cookie database: {error}"))
+}
+
 pub(super) fn read_cookies(database: &Path, domains: &[&str]) -> Result<Vec<StoredCookie>, String> {
     let connection =
         rusqlite::Connection::open_with_flags(database, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
@@ -67,5 +85,33 @@ mod tests {
         assert_eq!(cookies.len(), 1);
         assert_eq!(cookies[0].expires, 0);
         assert!(cookies[0].secure && cookies[0].http_only);
+    }
+
+    #[test]
+    fn snapshot_includes_committed_wal_pages() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let database = root.path().join("cookies.sqlite");
+        let snapshot = root.path().join("snapshot.sqlite");
+        let connection = rusqlite::Connection::open(&database).expect("database");
+        connection
+            .execute_batch(
+                "PRAGMA journal_mode=WAL;
+                 CREATE TABLE moz_cookies (
+                    host TEXT, name TEXT, value TEXT, path TEXT, expiry INTEGER,
+                    isSecure INTEGER, isHttpOnly INTEGER
+                 );",
+            )
+            .expect("schema");
+        connection
+            .execute(
+                "INSERT INTO moz_cookies VALUES (?1, ?2, ?3, '/', 0, 0, 0)",
+                (".instagram.com", "sessionid", "from-wal"),
+            )
+            .expect("WAL insert");
+        snapshot_database(&database, &snapshot).expect("snapshot");
+        let cookies = read_cookies(&snapshot, &["instagram.com"]).expect("read snapshot");
+        assert_eq!(cookies.len(), 1);
+        assert_eq!(cookies[0].value, "from-wal");
+        drop(connection);
     }
 }

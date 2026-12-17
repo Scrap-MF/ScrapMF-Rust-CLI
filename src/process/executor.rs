@@ -104,8 +104,9 @@ impl Executor {
     /// Run with checked errors: maps NotFound to BackendNotFound with help, and
     /// non-zero to BackendFailed.
     ///
-    /// stdout is inherited so scripts and CI keep seeing the URL list or the
-    /// download progress live. stderr is **captured** rather than inherited:
+    /// stdout is streamed to the terminal so scripts and CI keep seeing the URL
+    /// list or download progress live. stderr is **captured** rather than
+    /// inherited:
     /// the error it carries is the only input to `classify_failure`, and with
     /// stderr inherited the classifier saw just "exit code 4" — so a 429 was
     /// never retried, a private account was never skipped, and a "not found"
@@ -115,13 +116,21 @@ impl Executor {
         binary: &str,
         args: &[OsString],
     ) -> Result<std::process::ExitStatus, ScrapmfError> {
+        Self::run_inherited_checked_with_limits(binary, args, super::ProcessLimits::streaming())
+    }
+
+    pub fn run_inherited_checked_with_limits(
+        binary: &str,
+        args: &[OsString],
+        limits: super::ProcessLimits,
+    ) -> Result<std::process::ExitStatus, ScrapmfError> {
         let abort = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let _signals = super::cancellation::CancellationSignals::register(abort.clone())?;
         Self::run_streaming_with_limits(
             binary,
             args,
             &abort,
-            super::ProcessLimits::installation(),
+            limits,
             &mut |line| println!("{line}"),
             &mut |line| eprintln!("{line}"),
         )

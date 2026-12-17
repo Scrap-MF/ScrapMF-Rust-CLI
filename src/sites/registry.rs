@@ -235,7 +235,19 @@ pub fn site_account_from_host(host: &str, full_path: &str, path: &str) -> Option
     }
     let seg = |i: usize| path.split('/').nth(i).filter(|s| !s.is_empty());
     match host {
-        "instagram.com" => seg(0).map(|u| ("instagram".into(), u.trim_end_matches('/').into())),
+        "instagram.com" => {
+            let first = seg(0)?;
+            if first == "stories" {
+                return seg(1).map(|u| ("instagram".into(), u.to_string()));
+            }
+            if matches!(
+                first,
+                "p" | "reel" | "reels" | "tv" | "explore" | "accounts" | "direct"
+            ) {
+                return None;
+            }
+            Some(("instagram".into(), first.trim_end_matches('/').into()))
+        }
         "tiktok.com" => seg(0)
             .and_then(|u| u.strip_prefix('@'))
             .map(|u| ("tiktok".into(), u.into())),

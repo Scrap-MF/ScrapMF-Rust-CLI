@@ -25,6 +25,7 @@
 //! Removing the plugin deletes the whole `plugins/threads/` tree — using
 //! threads again requires reinstalling from scratch.
 
+use anyhow::Context;
 use std::path::{Path, PathBuf};
 
 /// Exact upstream release scrapmf installs. Bump manually per scrapmf
@@ -32,10 +33,10 @@ use std::path::{Path, PathBuf};
 pub const THREADSTRACTOR_PIN: &str = "1.4.0";
 
 /// Exact upstream release of the tiktok plugin scrapmf installs.
-pub const TIKSTRACTOR_PIN: &str = "1.6.0";
+pub const TIKSTRACTOR_PIN: &str = "1.6.3";
 
 /// Public PyPI spec used by `pip install` during Enable (tiktok).
-pub const TIKSTRACTOR_SPEC: &str = "tikstractormf[browser,antibot]==1.6.0";
+pub const TIKSTRACTOR_SPEC: &str = "tikstractormf[browser,antibot]==1.6.3";
 
 // ─── Plugin registry ────────────────────────────────────────────────────────
 
@@ -168,36 +169,39 @@ fn venv_binary() -> Option<PathBuf> {
 // ─── State ──────────────────────────────────────────────────────────────────
 
 /// Pure state computation — unit-testable without touching the filesystem.
-fn compute_state(venv_exists: bool, disabled: bool) -> PluginState {
+fn compute_state(installation_ready: bool, disabled: bool) -> PluginState {
     let version = threads_version_file()
         .and_then(|p| std::fs::read_to_string(p).ok())
         .unwrap_or_default();
-    compute_state_with(venv_exists, disabled, &version)
+    compute_state_with(installation_ready, disabled, &version)
 }
 
 /// Pure state from injected inputs (no filesystem access).
-fn compute_state_with(venv_exists: bool, disabled: bool, version_file: &str) -> PluginState {
-    match (venv_exists, disabled) {
+fn compute_state_with(installation_ready: bool, disabled: bool, version_file: &str) -> PluginState {
+    match (
+        installation_ready && !version_file.trim().is_empty(),
+        disabled,
+    ) {
         (false, _) => PluginState::NotInstalled,
         (true, true) => PluginState::Disabled,
         (true, false) => {
             let trimmed = version_file.trim();
-            if trimmed.is_empty() {
-                PluginState::Enabled(format!("unknown (pin {THREADSTRACTOR_PIN})"))
-            } else {
-                PluginState::Enabled(trimmed.to_string())
-            }
+            PluginState::Enabled(trimmed.to_string())
         }
     }
 }
 
 /// Current threads plugin lifecycle state (filesystem + config).
 pub fn threads_state() -> PluginState {
-    let venv_exists = threads_venv().is_some_and(|p| p.is_dir());
+    let installation_ready = threads_venv().is_some_and(|p| p.is_dir())
+        && venv_binary().is_some_and(|p| p.is_file())
+        && threads_version_file()
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .is_some_and(|v| !v.trim().is_empty());
     let disabled = crate::config::load()
         .map(|c| c.plugins.threads_disabled)
         .unwrap_or(false);
-    compute_state(venv_exists, disabled)
+    compute_state(installation_ready, disabled)
 }
 
 /// Shorthand used by UI gating: true only when the plugin can be used.
@@ -205,30 +209,38 @@ pub fn threads_enabled() -> bool {
     matches!(threads_state(), PluginState::Enabled(_))
 }
 
-fn compute_tiktok_state(venv_exists: bool, disabled: bool) -> PluginState {
+fn compute_tiktok_state(installation_ready: bool, disabled: bool) -> PluginState {
     let version = tiktok_version_file()
         .and_then(|p| std::fs::read_to_string(p).ok())
         .unwrap_or_default();
-    match (venv_exists, disabled) {
+    compute_tiktok_state_with(installation_ready, disabled, &version)
+}
+
+fn compute_tiktok_state_with(
+    installation_ready: bool,
+    disabled: bool,
+    version: &str,
+) -> PluginState {
+    match (installation_ready && !version.trim().is_empty(), disabled) {
         (false, _) => PluginState::NotInstalled,
         (true, true) => PluginState::Disabled,
         (true, false) => {
             let trimmed = version.trim();
-            if trimmed.is_empty() {
-                PluginState::Enabled(format!("unknown (pin {TIKSTRACTOR_PIN})"))
-            } else {
-                PluginState::Enabled(trimmed.to_string())
-            }
+            PluginState::Enabled(trimmed.to_string())
         }
     }
 }
 
 pub fn tiktok_state() -> PluginState {
-    let venv_exists = tiktok_venv().is_some_and(|p| p.is_dir());
+    let installation_ready = tiktok_venv().is_some_and(|p| p.is_dir())
+        && tiktok_venv_binary().is_some_and(|p| p.is_file())
+        && tiktok_version_file()
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .is_some_and(|v| !v.trim().is_empty());
     let disabled = crate::config::load()
         .map(|c| c.plugins.tiktok_disabled)
         .unwrap_or(false);
-    compute_tiktok_state(venv_exists, disabled)
+    compute_tiktok_state(installation_ready, disabled)
 }
 
 pub fn tiktok_enabled() -> bool {
@@ -389,27 +401,28 @@ pub fn install() -> anyhow::Result<()> {
     output::print_info(&crate::i18n::t("plugins_verifying_chromium"));
     crate::process::Executor::run_inherited_checked(&py.0, &py.1)?;
 
-    // Version marker.
-    if let Some(vf) = threads_version_file() {
-        std::fs::write(&vf, THREADSTRACTOR_PIN)?;
-    }
-
     // Expose the entry point where doctor/backend look for it.
-    if let (Some(src), Some(dst)) = (venv_binary(), managed_binary_path()) {
-        if let Some(parent) = dst.parent() {
-            std::fs::create_dir_all(parent)?;
-            crate::config::restrict_perms(parent, true);
-        }
-        let _ = std::fs::remove_file(&dst);
-        #[cfg(unix)]
-        {
-            std::os::unix::fs::symlink(&src, &dst)
-                .or_else(|_| std::fs::copy(&src, &dst).map(|_| ()))?;
-        }
-        #[cfg(windows)]
-        {
-            std::fs::copy(&src, &dst)?;
-        }
+    let src =
+        venv_binary().ok_or_else(|| anyhow::anyhow!("cannot determine Threads entry point"))?;
+    verify_plugin_cli_version(&src, THREADSTRACTOR_PIN, "Threads")?;
+    let dst = managed_binary_path()
+        .ok_or_else(|| anyhow::anyhow!("cannot determine managed Threads entry point"))?;
+    if let Some(parent) = dst.parent() {
+        std::fs::create_dir_all(parent)?;
+        crate::config::restrict_perms(parent, true);
+    }
+    let _ = std::fs::remove_file(&dst);
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&src, &dst)
+            .or_else(|_| std::fs::copy(&src, &dst).map(|_| ()))?;
+    }
+    #[cfg(windows)]
+    {
+        std::fs::copy(&src, &dst)?;
+    }
+    if let Some(vf) = threads_version_file() {
+        std::fs::write(vf, THREADSTRACTOR_PIN)?;
     }
 
     // Re-enable in config in case it was toggled off before.
@@ -457,13 +470,10 @@ pub fn install_tiktok() -> anyhow::Result<()> {
         ));
     }
 
-    // Smoke test: --version proves the binary runs.
-    if let Some(bin) = tiktok_venv_binary() {
-        let _ = crate::process::Executor::run_capturing(
-            &bin.to_string_lossy(),
-            &[std::ffi::OsString::from("--version")],
-        );
-    }
+    // Smoke test and verify the pinned CLI before writing the installed marker.
+    let bin = tiktok_venv_binary()
+        .ok_or_else(|| anyhow::anyhow!("cannot determine TikTok entry point"))?;
+    verify_plugin_cli_version(&bin, TIKSTRACTOR_PIN, "TikTok")?;
 
     if let Some(vf) = tiktok_version_file() {
         std::fs::write(&vf, TIKSTRACTOR_PIN)?;
@@ -492,6 +502,30 @@ pub fn install_tiktok() -> anyhow::Result<()> {
         "plugins_tiktok_enabled",
         &[("pin", TIKSTRACTOR_PIN)],
     ));
+    Ok(())
+}
+
+fn verify_plugin_cli_version(binary: &Path, expected: &str, plugin: &str) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        binary.is_file(),
+        "{plugin} package installation produced no CLI entry point"
+    );
+    let output = crate::process::Executor::run_capturing(
+        &binary.to_string_lossy(),
+        &[std::ffi::OsString::from("--version")],
+    )
+    .with_context(|| format!("{plugin} CLI version probe failed for {}", binary.display()))?;
+    anyhow::ensure!(
+        output.status.success(),
+        "{plugin} CLI version probe failed: {}",
+        output.status
+    );
+    let reported = String::from_utf8_lossy(&output.stdout);
+    anyhow::ensure!(
+        reported.split_whitespace().any(|token| token == expected),
+        "{plugin} CLI version mismatch: expected {expected}, got {}",
+        reported.trim()
+    );
     Ok(())
 }
 
@@ -626,21 +660,65 @@ mod tests {
             PluginState::Enabled(v) => assert_eq!(v, "v1.4.0"),
             other => panic!("expected Enabled, got {other:?}"),
         }
-        // empty/missing version file falls back to the pin marker
-        match compute_state_with(true, false, "") {
-            PluginState::Enabled(v) => assert!(v.contains(THREADSTRACTOR_PIN), "got {v}"),
-            other => panic!("expected Enabled fallback, got {other:?}"),
-        }
+        assert_eq!(
+            compute_state_with(false, false, ""),
+            PluginState::NotInstalled,
+            "an incomplete venv must not appear enabled"
+        );
+        assert_eq!(
+            compute_state_with(true, false, ""),
+            PluginState::NotInstalled,
+            "an installation without its version marker is incomplete"
+        );
+        assert_eq!(
+            compute_tiktok_state_with(true, false, ""),
+            PluginState::NotInstalled,
+            "TikTok also requires a version marker"
+        );
+        assert_eq!(
+            compute_tiktok_state_with(false, false, TIKSTRACTOR_PIN),
+            PluginState::NotInstalled,
+            "a TikTok venv without its CLI is incomplete"
+        );
     }
 
     #[test]
     fn pkg_spec_pins_version() {
         assert!(PKG_SPEC.contains("==1.4.0"));
         assert!(PKG_SPEC.starts_with("threadstractormf[browser]"));
+        assert!(TIKSTRACTOR_SPEC.contains(&format!("=={TIKSTRACTOR_PIN}")));
     }
 
     #[test]
     fn repo_url_is_public_https() {
         assert!(THREADSTRACTOR_REPO.starts_with("https://github.com/"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn plugin_version_probe_requires_the_exact_successful_version() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let binary = dir.path().join("threadstractormf");
+        std::fs::write(&binary, "#!/bin/sh\nprintf 'threadstractormf 1.4.0\\n'\n")
+            .expect("fake CLI");
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).expect("chmod");
+        verify_plugin_cli_version(&binary, "1.4.0", "Threads").expect("matching version");
+
+        std::fs::write(&binary, "#!/bin/sh\nprintf 'threadstractormf 1.4.01\\n'\n")
+            .expect("wrong version CLI");
+        let error = verify_plugin_cli_version(&binary, "1.4.0", "Threads")
+            .expect_err("prefix-only match must fail");
+        assert!(error.to_string().contains("version mismatch"));
+
+        std::fs::write(
+            &binary,
+            "#!/bin/sh\nprintf 'threadstractormf 1.4.0\\n'\nexit 1\n",
+        )
+        .expect("failing version CLI");
+        let error = verify_plugin_cli_version(&binary, "1.4.0", "Threads")
+            .expect_err("nonzero probe must fail");
+        assert!(format!("{error:#}").contains("version probe failed"));
     }
 }

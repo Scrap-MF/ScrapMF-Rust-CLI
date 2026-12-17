@@ -72,17 +72,15 @@ pub fn run(yes: bool) -> Result<()> {
     // Every other desktop arch has none (Termux/ARM handled below); Windows
     // x86_64 DOES have one (gallery-dl.exe).
     let gd_result = if backend::is_dev_pin() {
-        install_via_python(yes);
-        Ok(())
+        install_via_python(yes)
     } else {
         install_managed_venv(yes)
     };
 
+    gd_result?;
     // Also ensure the managed (pinned) yt-dlp backend is present so gallery-dl's
     // ytdl fallback never depends on a system-wide yt-dlp.
-    let ytdlp_result = install_yt_dlp_managed(yes);
-
-    gd_result.and(ytdlp_result)
+    install_yt_dlp_managed(yes)
 }
 
 /// One candidate installer for the pinned gallery-dl on non-x86_64 hosts.
@@ -96,21 +94,29 @@ struct PipInstaller {
 /// Detect usable installers, best first: pipx keeps the version frozen in an
 /// isolated env; python3 -m pip is the universal fallback (Termux, venvs…).
 fn detect_installers() -> Vec<PipInstaller> {
+    detect_installers_with(|name| which::which(name).is_ok())
+}
+
+fn detect_installers_with(mut exists: impl FnMut(&str) -> bool) -> Vec<PipInstaller> {
     let mut out = Vec::new();
-    if which::which("pipx").is_ok() {
+    if exists("pipx") {
         out.push(PipInstaller {
             label: "pipx",
             argv_prefix: &["pipx"],
         });
     }
-    let pip_ok = ["python3", "python"]
-        .iter()
-        .any(|py| which::which(py).is_ok());
-    if pip_ok {
-        out.push(PipInstaller {
-            label: "pip",
-            argv_prefix: &["python3", "-m", "pip"],
-        });
+    for python in ["python3", "python"] {
+        if exists(python) {
+            out.push(PipInstaller {
+                label: "pip",
+                argv_prefix: if python == "python3" {
+                    &["python3", "-m", "pip"]
+                } else {
+                    &["python", "-m", "pip"]
+                },
+            });
+            break;
+        }
     }
     out
 }
@@ -123,12 +129,12 @@ fn is_termux() -> bool {
 /// Offer and run a pinned gallery-dl install through pipx/pip. The installed
 /// binary lands on $PATH, so backend resolution picks it up as
 /// Source::System ("NOT pinned" — the user must resist upgrading it).
-fn install_via_python(yes: bool) {
+fn install_via_python(yes: bool) -> Result<()> {
     let pin = backend::gallery_dl_pin();
     let candidates = detect_installers();
     if candidates.is_empty() {
         print_python_fallback();
-        return;
+        anyhow::bail!("no usable pip installer found");
     }
 
     let (spec, label) = if backend::is_dev_pin() {
@@ -164,7 +170,7 @@ fn install_via_python(yes: bool) {
 
     if !yes && !confirm("Run this now?") {
         println!("{}", crate::i18n::t("cancelled_run_manually"));
-        return;
+        anyhow::bail!("gallery-dl installation cancelled");
     }
 
     let bin = choice.argv_prefix[0];
@@ -188,7 +194,12 @@ fn install_via_python(yes: bool) {
     if choice.label == "pip" {
         argv.push(std::ffi::OsString::from("secretstorage"));
     }
-    match crate::process::Executor::run_capturing(bin, &argv) {
+    let mut command = std::process::Command::new(bin);
+    command.args(&argv);
+    match crate::process::Executor::capture_with_policy(
+        &mut command,
+        crate::process::ProcessLimits::installation(),
+    ) {
         Ok(out) if out.status.success() => {}
         Ok(out) => {
             let stderr = String::from_utf8_lossy(&out.stderr);
@@ -199,7 +210,7 @@ fn install_via_python(yes: bool) {
                 &[("label", choice.label), ("stderr", stderr.trim())],
             ));
             print_python_fallback();
-            return;
+            anyhow::bail!("{} installation failed", choice.label);
         }
         Err(e) => {
             output::print_error(&crate::i18n::tf(
@@ -207,7 +218,7 @@ fn install_via_python(yes: bool) {
                 &[("label", choice.label), ("e", &e.to_string())],
             ));
             print_python_fallback();
-            return;
+            return Err(e).context(format!("could not launch {} installer", choice.label));
         }
     }
     // pipx cannot install a library as an app, so inject secretstorage into
@@ -215,46 +226,64 @@ fn install_via_python(yes: bool) {
     // only means cookies may be partially decrypted, not a broken backend.
     #[cfg(unix)]
     if choice.label == "pipx" {
-        let _ = crate::process::Executor::run_capturing(
-            "pipx",
-            &[
-                std::ffi::OsString::from("runpip"),
-                std::ffi::OsString::from("gallery-dl"),
-                std::ffi::OsString::from("install"),
-                std::ffi::OsString::from("secretstorage"),
-            ],
+        let mut command = std::process::Command::new("pipx");
+        command.args([
+            std::ffi::OsString::from("runpip"),
+            std::ffi::OsString::from("gallery-dl"),
+            std::ffi::OsString::from("install"),
+            std::ffi::OsString::from("secretstorage"),
+        ]);
+        let _ = crate::process::Executor::capture_with_policy(
+            &mut command,
+            crate::process::ProcessLimits::installation(),
         );
     }
-    verify_system_install();
+    verify_system_install()
 }
 
 /// Post-install sanity check: the binary must be on $PATH now.
-fn verify_system_install() {
+fn verify_system_install() -> Result<()> {
     match crate::application::backend::resolve(None) {
         source @ (crate::application::backend::Source::System(_)
         | crate::application::backend::Source::Env(_)) => {
             let Some(path) = source.path() else {
-                return;
+                anyhow::bail!("installed gallery-dl has no executable path");
             };
-            match crate::process::Executor::run_capturing(
-                &path.to_string_lossy(),
-                &[std::ffi::OsString::from("--version")],
-            ) {
-                Ok(out) => {
-                    let v = String::from_utf8_lossy(&out.stdout).trim().to_string();
-                    output::print_success(&crate::i18n::tf(
-                        "setup_gdl_verified",
-                        &[("v", &v), ("path", &path.display().to_string())],
-                    ));
-                }
-                Err(e) => tracing::warn!(error = %e, "installed binary did not report a version"),
-            }
+            let v = verify_installed_binary(path, &backend::gallery_dl_pin())?;
+            output::print_success(&crate::i18n::tf(
+                "setup_gdl_verified",
+                &[("v", &v), ("path", &path.display().to_string())],
+            ));
             output::print_note(&crate::i18n::t("setup_installed_via_pip_note"));
         }
         _ => {
             output::print_note(&crate::i18n::t("setup_not_on_path"));
+            anyhow::bail!("installed gallery-dl was not found on PATH");
         }
     }
+    Ok(())
+}
+
+fn verify_installed_binary(path: &Path, expected: &str) -> Result<String> {
+    let out = crate::process::Executor::run_capturing(
+        &path.to_string_lossy(),
+        &[std::ffi::OsString::from("--version")],
+    )
+    .with_context(|| format!("could not run {} --version", path.display()))?;
+    anyhow::ensure!(
+        out.status.success(),
+        "{} --version failed: {}",
+        path.display(),
+        out.status
+    );
+    let version = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let found = version.split_whitespace().next().unwrap_or_default();
+    anyhow::ensure!(!found.is_empty(), "{} returned no version", path.display());
+    anyhow::ensure!(
+        found == expected,
+        "installed gallery-dl version mismatch: expected {expected}, got {found}"
+    );
+    Ok(version)
 }
 
 fn print_python_fallback() {
@@ -323,21 +352,23 @@ fn install_managed_venv(yes: bool) -> Result<()> {
             ));
             if !yes && !confirm("Install pinned yt-dlp into the managed venv now?") {
                 println!("{}", crate::i18n::t("cancelled"));
-                return Ok(());
+                anyhow::bail!("setup cancelled by user");
             }
-            let status = std::process::Command::new(&venv_python)
-                .args([
-                    "-m",
-                    "pip",
-                    "install",
-                    "--quiet",
-                    &format!("yt-dlp=={}", backend::YT_DLP_PIN),
-                ])
-                .status()
-                .with_context(|| format!("pip install yt-dlp in {}", venv.display()))?;
-            if !status.success() {
-                anyhow::bail!("{}", crate::i18n::t("setup_failed_install_venv"));
-            }
+            run_setup_command(
+                &venv_python,
+                &[
+                    "-m".into(),
+                    "pip".into(),
+                    "install".into(),
+                    "--quiet".into(),
+                    format!("yt-dlp=={}", backend::YT_DLP_PIN).into(),
+                ],
+                &format!("pip install yt-dlp in {}", venv.display()),
+            )?;
+            anyhow::ensure!(
+                installed_yt_dlp_version(&venv).as_deref() == Some(backend::YT_DLP_PIN),
+                "yt-dlp installation did not produce the pinned executable"
+            );
             output::print_success(&crate::i18n::tf(
                 "setup_managed_gdl_ready",
                 &[
@@ -373,16 +404,15 @@ fn install_managed_venv(yes: bool) -> Result<()> {
     );
     if !yes && !confirm("Create venv and install gallery-dl now?") {
         println!("{}", crate::i18n::t("cancelled"));
-        return Ok(());
+        anyhow::bail!("setup cancelled by user");
     }
 
-    let status = std::process::Command::new(python)
-        .args(["-m", "venv", &venv.to_string_lossy()])
-        .status()
-        .with_context(|| format!("create venv at {}", venv.display()))?;
-    if !status.success() {
-        anyhow::bail!("{}", crate::i18n::t("setup_failed_create_venv"));
-    }
+    run_setup_command(
+        python,
+        &["-m".into(), "venv".into(), venv.as_os_str().to_owned()],
+        &format!("create venv at {}", venv.display()),
+    )
+    .map_err(|_| anyhow::anyhow!("{}", crate::i18n::t("setup_failed_create_venv")))?;
 
     let pin = backend::gallery_dl_pin();
     let spec = format!("gallery-dl=={pin}");
@@ -405,22 +435,27 @@ fn install_managed_venv(yes: bool) -> Result<()> {
     // `import yt_dlp` succeed instead of printing
     // "[downloader.ytdl][error] Cannot import yt-dlp or youtube-dl".
     install_args.push(format!("yt-dlp=={}", backend::YT_DLP_PIN));
-    let status = std::process::Command::new(&venv_python)
-        .args(&install_args)
-        .status()
-        .with_context(|| format!("pip install in {}", venv.display()))?;
-    if !status.success() {
-        anyhow::bail!("{}", crate::i18n::t("setup_failed_install_venv"));
-    }
+    run_setup_command(
+        &venv_python,
+        &install_args.into_iter().map(Into::into).collect::<Vec<_>>(),
+        &format!("pip install in {}", venv.display()),
+    )
+    .map_err(|_| anyhow::anyhow!("{}", crate::i18n::t("setup_failed_install_venv")))?;
 
-    if venv_gdl.is_file() {
-        output::print_success(&crate::i18n::tf(
-            "setup_managed_gdl_ready",
-            &[("pin", &pin), ("path", &venv_gdl.display().to_string())],
-        ));
-    } else {
-        output::print_error(&crate::i18n::t("setup_venv_no_binary"));
-    }
+    anyhow::ensure!(
+        venv_gdl.is_file(),
+        "{}",
+        crate::i18n::t("setup_venv_no_binary")
+    );
+    verify_installed_binary(&venv_gdl, &pin)?;
+    anyhow::ensure!(
+        installed_yt_dlp_version(&venv).as_deref() == Some(backend::YT_DLP_PIN),
+        "yt-dlp installation did not produce the pinned executable"
+    );
+    output::print_success(&crate::i18n::tf(
+        "setup_managed_gdl_ready",
+        &[("pin", &pin), ("path", &venv_gdl.display().to_string())],
+    ));
     Ok(())
 }
 
@@ -508,7 +543,7 @@ fn install_yt_dlp_managed(yes: bool) -> Result<()> {
         ))
     {
         println!("{}", crate::i18n::t("cancelled"));
-        return Ok(());
+        anyhow::bail!("setup cancelled by user");
     }
     let work = dir.join(format!(".setup-ytdlp-{}", std::process::id()));
     std::fs::create_dir_all(&work)?;
@@ -547,6 +582,9 @@ fn installed_version(path: &Path) -> Option<String> {
         &[std::ffi::OsString::from("--version")],
     )
     .ok()?;
+    if !out.status.success() {
+        return None;
+    }
     let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
     // "1.32.9" or "1.32.9\n..." — take the first whitespace-delimited token.
     let token = text.split_whitespace().next()?.to_string();
@@ -593,30 +631,43 @@ fn echo_step(msg: &str) {
     println!("→ {msg}");
 }
 
+fn run_setup_command(
+    binary: impl AsRef<std::ffi::OsStr>,
+    args: &[std::ffi::OsString],
+    context: &str,
+) -> Result<()> {
+    let binary = binary.as_ref().to_string_lossy();
+    let status = crate::process::Executor::run_inherited_checked_with_limits(
+        &binary,
+        args,
+        crate::process::ProcessLimits::installation(),
+    )
+    .with_context(|| context.to_string())?;
+    anyhow::ensure!(status.success(), "{context}: {status}");
+    Ok(())
+}
+
 fn fetch(dest: &Path, url: &str) -> Result<()> {
     echo_step(&crate::i18n::tf("setup_downloading", &[("url", url)]));
-    let status = if command_exists("curl") {
-        std::process::Command::new("curl")
-            .args(["-fsSL", "-o"])
-            .arg(dest)
-            .arg(url)
-            .status()
-            .context("launch curl")?
+    if command_exists("curl") {
+        run_setup_command(
+            "curl",
+            &[
+                "-fsSL".into(),
+                "-o".into(),
+                dest.as_os_str().to_owned(),
+                url.into(),
+            ],
+            "launch curl",
+        )?;
     } else if command_exists("wget") {
-        std::process::Command::new("wget")
-            .arg("-qO")
-            .arg(dest)
-            .arg(url)
-            .status()
-            .context("launch wget")?
+        run_setup_command(
+            "wget",
+            &["-qO".into(), dest.as_os_str().to_owned(), url.into()],
+            "launch wget",
+        )?;
     } else {
         anyhow::bail!("{}", crate::i18n::t("setup_curl_wget_required"));
-    };
-    if !status.success() {
-        anyhow::bail!(
-            "{}",
-            crate::i18n::tf("setup_download_failed", &[("url", url)])
-        );
     }
     Ok(())
 }
@@ -688,6 +739,52 @@ mod tests {
     }
 
     #[test]
+    fn detects_and_uses_python_interpreter_that_exists() {
+        let installers = detect_installers_with(|name| name == "python");
+        let pip = installers
+            .iter()
+            .find(|installer| installer.label == "pip")
+            .expect("python pip candidate");
+        assert_eq!(pip.argv_prefix, &["python", "-m", "pip"]);
+    }
+
+    #[test]
+    fn no_interpreter_is_not_reported_as_a_pip_candidate() {
+        assert!(detect_installers_with(|_| false).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn verification_rejects_successful_command_without_installing_backend() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let binary = dir.path().join("gallery-dl");
+        std::fs::write(&binary, "#!/bin/sh\nexit 0\n").expect("write fake");
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).expect("chmod");
+        let error = verify_installed_binary(&binary, &backend::gallery_dl_pin())
+            .expect_err("empty version must fail");
+        assert!(error.to_string().contains("no version"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn verification_rejects_wrong_version_and_nonzero_probe() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let binary = dir.path().join("gallery-dl");
+        std::fs::write(&binary, "#!/bin/sh\necho 1.0.0\n").expect("write fake");
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).expect("chmod");
+        let error = verify_installed_binary(&binary, &backend::gallery_dl_pin())
+            .expect_err("wrong version must fail");
+        assert!(error.to_string().contains("version mismatch"));
+
+        std::fs::write(&binary, "#!/bin/sh\necho 1.0.0\nexit 1\n").expect("write failing fake");
+        let error = verify_installed_binary(&binary, &backend::gallery_dl_pin())
+            .expect_err("nonzero probe must fail");
+        assert!(format!("{error:#}").contains("failed"));
+    }
+
+    #[test]
     fn pip_command_string_matches_detected_prefix() {
         for c in detect_installers() {
             let mut cmd = c.argv_prefix.join(" ");
@@ -732,6 +829,21 @@ mod tests {
     fn installed_yt_dlp_version_rejects_unreadable_binary() {
         let dir = tempfile::tempdir().expect("tempdir");
         assert_eq!(installed_yt_dlp_version(dir.path()), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn installed_version_rejects_binary_that_exits_unsuccessfully() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let binary = dir.path().join("gallery-dl");
+        std::fs::write(
+            &binary,
+            format!("#!/bin/sh\necho {}\nexit 1\n", backend::gallery_dl_pin()),
+        )
+        .expect("write fake");
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).expect("chmod");
+        assert_eq!(installed_version(&binary), None);
     }
 
     #[cfg(unix)]

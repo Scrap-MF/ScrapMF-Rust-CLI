@@ -350,6 +350,14 @@ mod tests {
             Some(("instagram".into(), "foo.bar".into()))
         );
         assert_eq!(
+            site_account_from_url("https://www.instagram.com/stories/name/123"),
+            Some(("instagram".into(), "name".into()))
+        );
+        assert_eq!(
+            site_account_from_url("https://www.instagram.com/p/CODE/"),
+            None
+        );
+        assert_eq!(
             site_account_from_url("https://www.tiktok.com/@some.user/video/123"),
             Some(("tiktok".into(), "some.user".into()))
         );

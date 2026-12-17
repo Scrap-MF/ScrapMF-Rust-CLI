@@ -54,7 +54,7 @@ impl Provider for Tikstractormf {
 
         // Stories URL → only stories.
         if req.url.contains("/stories") {
-            args.push(OsString::from("--only-stories"));
+            args.push(OsString::from("--stories-only"));
         }
 
         if req.archive.is_some() && !req.no_archive {
@@ -138,8 +138,14 @@ impl Provider for Tikstractormf {
                 || extra == "--limit-rate"
                 || extra == "--destination"
                 || extra == "--get-urls"
+                || extra == "--only-stories"
+                || extra == "--stories-only"
             {
-                if extra != "--force-ipv4" && extra != "--get-urls" {
+                if extra != "--force-ipv4"
+                    && extra != "--get-urls"
+                    && extra != "--only-stories"
+                    && extra != "--stories-only"
+                {
                     skip_next = true;
                 }
                 continue;
@@ -156,4 +162,94 @@ fn parse_sleep_to_ms(s: &str) -> Option<u64> {
     let first = s.split('-').next()?.trim();
     let secs: f64 = first.parse().ok()?;
     Some((secs * 1000.0) as u64)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::Tikstractormf;
+    use crate::config::model::RateLimit;
+    use crate::providers::{Provider, ScrapeRequest};
+    use std::ffi::OsString;
+
+    fn request(url: &str) -> ScrapeRequest {
+        ScrapeRequest {
+            url: url.into(),
+            output: None,
+            preset: None,
+            extra_args: Vec::new(),
+            cookies_from_browser: None,
+            cookies_file: None,
+            archive: None,
+            rate_limit: None,
+            extractor_options: Default::default(),
+            filename_template: None,
+            directory_template: None,
+            extra_urls: Vec::new(),
+            profile_name: None,
+            extra_extractor_opts: Vec::new(),
+            no_archive: false,
+            profile_pic_only: false,
+        }
+    }
+
+    fn strings(args: Vec<OsString>) -> Vec<String> {
+        args.into_iter()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect()
+    }
+
+    #[test]
+    fn stories_url_uses_pinned_cli_flag_once_and_drops_legacy_flag() {
+        let mut req = request("https://www.tiktok.com/@person/stories");
+        req.extra_args = vec!["--only-stories".into()];
+        let args = strings(Tikstractormf.build_args(&req).unwrap());
+        assert_eq!(
+            args.iter().filter(|arg| *arg == "--stories-only").count(),
+            1
+        );
+        assert!(!args.iter().any(|arg| arg == "--only-stories"));
+    }
+
+    #[test]
+    fn every_constructed_option_exists_in_pinned_tikstractormf_cli() {
+        // The upcoming 1.6.3 patch changes cookie scoping, not this 1.6.0 CLI
+        // contract; every option emitted here remains part of that interface.
+        const CLI_OPTIONS: &[&str] = &[
+            "--cookies",
+            "--cookies-from-browser",
+            "--dest",
+            "--profile-pic-only",
+            "--stories-only",
+            "--videos-only",
+            "--photos-only",
+            "--archive",
+            "--cooldown",
+            "--rps",
+            "--batch-cooldown",
+            "--filename-template",
+            "--directory-template",
+        ];
+        let mut req = request("https://www.tiktok.com/@person/stories");
+        req.cookies_file = Some("/tmp/cookies.txt".into());
+        req.cookies_from_browser = Some("firefox".into());
+        req.output = Some("/tmp/media".into());
+        req.profile_pic_only = true;
+        req.archive = Some("/tmp/archive.sqlite".into());
+        req.rate_limit = Some(RateLimit {
+            sleep: Some("2".into()),
+            sleep_request: Some("4".into()),
+            sleep_429: Some(60),
+            limit_rate: None,
+        });
+        req.filename_template = Some("{post_id}.{extension}".into());
+        req.directory_template = Some(vec!["{username}".into()]);
+        let args = strings(Tikstractormf.build_args(&req).unwrap());
+        for arg in args.iter().filter(|arg| arg.starts_with("--")) {
+            assert!(
+                CLI_OPTIONS.contains(&arg.as_str()),
+                "unsupported option emitted for the Tikstractor CLI contract: {arg}"
+            );
+        }
+    }
 }
