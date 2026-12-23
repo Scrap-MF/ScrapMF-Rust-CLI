@@ -131,15 +131,31 @@ pub fn resolve_facebook_id_to_username(
     if !is_id_like(&id) {
         anyhow::bail!("not an ID-like value");
     }
-    resolve_via_gallery_dl(&id, cookies_file, cookies_browser)
+    let url = format!("https://www.facebook.com/profile.php?id={id}");
+    let req = crate::application::scraper::ScrapeRequest {
+        url: url.clone(),
+        cookies_file: cookies_file.map(Path::to_path_buf),
+        cookies_from_browser: cookies_browser.map(str::to_string),
+        ..Default::default()
+    };
+    let captured = cookies_browser
+        .filter(|_| cookies_file.is_none())
+        .map(|browser| super::instagram_resolver::capture_browser(browser, "facebook"))
+        .transpose()?;
+    let snapshot = captured.as_ref().map(|c| c.path.as_path());
+    let guards = crate::application::scraper::guard::SessionGuards::acquire(&req, snapshot)?;
+    let result = resolve_via_gallery_dl(&id, cookies_file.or(snapshot));
+    if let Err(error) = &result {
+        let kind = crate::application::scraper::classify_failure(&error.to_string());
+        if kind.stops_run() {
+            guards.block(&url, kind, &error.to_string())?;
+        }
+    }
+    result
 }
 
 #[allow(clippy::collapsible_if)]
-fn resolve_via_gallery_dl(
-    id: &str,
-    cookies_file: Option<&Path>,
-    cookies_browser: Option<&str>,
-) -> Result<String> {
+fn resolve_via_gallery_dl(id: &str, cookies_file: Option<&Path>) -> Result<String> {
     let exe = crate::application::backend::gallery_dl_executable()
         .context("gallery-dl not available for resolver")?;
     // Try multiple URL forms: profile.php, vanity numeric, m.facebook
@@ -149,22 +165,37 @@ fn resolve_via_gallery_dl(
         format!("https://m.facebook.com/profile.php?id={id}"),
     ];
     for url in candidates {
-        let mut args: Vec<std::ffi::OsString> = Vec::new();
-        args.push(std::ffi::OsString::from("-K"));
+        let mut args: Vec<std::ffi::OsString> = vec![
+            "--config-ignore".into(),
+            "-K".into(),
+            "--retries".into(),
+            "0".into(),
+        ];
         if let Some(f) = cookies_file {
             args.push(std::ffi::OsString::from("--cookies"));
             args.push(f.as_os_str().to_owned());
         }
-        if let Some(b) = cookies_browser {
-            args.push(std::ffi::OsString::from("--cookies-from-browser"));
-            args.push(std::ffi::OsString::from(b));
-        }
         args.push(std::ffi::OsString::from(&url));
+        let exe = crate::providers::gallery_dl::guarded_command(exe.clone(), &mut args, false)?;
         let out = match crate::process::Executor::run_capturing(&exe.to_string_lossy(), &args) {
             Ok(o) => o,
-            Err(_) => continue,
+            Err(e) => {
+                let reason = e.to_string();
+                if crate::application::scraper::classify_failure(&reason).stops_run() {
+                    anyhow::bail!(
+                        "site restriction reported while resolving Facebook ID: {reason}"
+                    );
+                }
+                continue;
+            }
         };
         let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        for text in [&*stderr, &*stdout] {
+            if crate::application::scraper::classify_failure(text).stops_run() {
+                anyhow::bail!("site restriction reported while resolving Facebook ID: {text}");
+            }
+        }
         let mut lines = stdout.lines();
         while let Some(line) = lines.next() {
             // Primary: username
@@ -240,40 +271,47 @@ fn resolve_via_gallery_dl(
     }
     // Final fallback: try graph.facebook.com via curl (works for pages without username)
     if which::which("curl").is_ok() {
-        // Try to get cookies for curl if available
-        let mut curl_cookie: Option<std::path::PathBuf> = None;
-        if let Some(p) = cookies_file {
-            curl_cookie = Some(p.to_path_buf());
-        } else if let Some(browser) = cookies_browser {
-            let tmp_name = format!("__fb_resolve_{}", std::process::id());
-            if let Ok((path, _)) = crate::config::cookies::capture_chromium(
-                browser,
-                &["facebook".to_string()],
-                &tmp_name,
-            ) {
-                curl_cookie = Some(path);
-            } else if let Ok((path, _)) =
-                crate::config::cookies::capture_firefox(&["facebook".to_string()], &tmp_name)
-            {
-                curl_cookie = Some(path);
-            }
-        }
         for base in [
             format!("https://graph.facebook.com/{id}?fields=username,name,title"),
             format!("https://www.facebook.com/{id}"),
         ] {
             let mut cmd = std::process::Command::new("curl");
-            cmd.arg("-sL").arg("--max-time").arg("10");
+            // A redirect can conceal an intermediate 401/403/429. Do not
+            // follow one before we have inspected its HTTP status.
+            cmd.arg("-q").arg("-s").arg("--max-time").arg("10");
+            cmd.arg("--write-out")
+                .arg("\nRetry-After: %header{retry-after}\nSCRAPMF_HTTP_STATUS:%{http_code}");
             cmd.arg("-H")
                 .arg("User-Agent: Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36");
             cmd.arg("-H").arg("Accept: application/json");
-            if let Some(ref c) = curl_cookie {
+            if let Some(c) = cookies_file {
                 cmd.arg("--cookie").arg(c);
             }
             cmd.arg(&base);
             if let Ok(out) = crate::process::Executor::capture_command(&mut cmd) {
                 let text = String::from_utf8_lossy(&out.stdout);
-                if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
+                let (body, status) = text
+                    .rsplit_once("\nSCRAPMF_HTTP_STATUS:")
+                    .unwrap_or((&text, ""));
+                let (body, retry) = body.rsplit_once("\nRetry-After: ").unwrap_or((body, ""));
+                let kind = match status.trim() {
+                    "503" if !retry.is_empty() => {
+                        Some(crate::application::scraper::FailureKind::RateLimited)
+                    }
+                    "429" => Some(crate::application::scraper::FailureKind::RateLimited),
+                    "401" => Some(crate::application::scraper::FailureKind::Unauthorized),
+                    "403" => Some(crate::application::scraper::FailureKind::AccessDenied),
+                    _ => None,
+                };
+                if let Some(kind) = kind {
+                    anyhow::bail!(
+                        "site restriction reported: HTTP Error {status} ({kind:?}); Retry-After: {retry}"
+                    );
+                }
+                if crate::application::scraper::classify_failure(body).stops_run() {
+                    anyhow::bail!("site restriction reported in Facebook response: {body}");
+                }
+                if let Ok(v) = serde_json::from_str::<serde_json::Value>(body) {
                     for key in ["username", "name", "title"] {
                         if let Some(u) = v.get(key).and_then(|s| s.as_str()) {
                             if !u.is_empty() {
@@ -283,11 +321,6 @@ fn resolve_via_gallery_dl(
                                     .collect();
                                 let sanitized = sanitized.trim_matches('_').to_string();
                                 if !sanitized.is_empty() {
-                                    if let Some(p) = &curl_cookie
-                                        && p.to_string_lossy().contains("__fb_resolve_")
-                                    {
-                                        let _ = std::fs::remove_file(p);
-                                    }
                                     return Ok(sanitized);
                                 }
                             }
@@ -295,11 +328,6 @@ fn resolve_via_gallery_dl(
                     }
                 }
             }
-        }
-        if let Some(p) = curl_cookie
-            && p.to_string_lossy().contains("__fb_resolve_")
-        {
-            let _ = std::fs::remove_file(p);
         }
     }
     anyhow::bail!("could not resolve Facebook ID via gallery-dl");

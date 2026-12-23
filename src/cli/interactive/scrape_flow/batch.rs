@@ -8,6 +8,45 @@ use super::report::{
     format_job_outcome, integrity_report_lines, record_integrity_failures, report_job_outcome,
 };
 
+/// A site restriction applies to every job using this session on that site,
+/// not just to the sub-extractor that happened to report it. Never fingerprint
+/// or store cookie values here; only the explicitly selected source is used.
+fn session_key(req: &crate::application::scraper::ScrapeRequest) -> (String, String) {
+    let site = crate::sites::registry::find_by_url(&req.url)
+        .map(|s| s.id.to_string())
+        .unwrap_or_else(|| {
+            url::Url::parse(&req.url)
+                .ok()
+                .and_then(|url| url.host_str().map(str::to_owned))
+                .unwrap_or_default()
+        });
+    let source = match (&req.cookies_file, &req.cookies_from_browser) {
+        (Some(path), _) => {
+            let path = path.canonicalize().unwrap_or_else(|_| path.clone());
+            format!("file:{}", path.display())
+        }
+        (None, Some(browser)) => format!("browser:{browser}"),
+        (None, None) => "anonymous".to_string(),
+    };
+    (site, source)
+}
+
+fn restriction_in_result(
+    result: &anyhow::Result<crate::application::scraper::ScrapeOutcome>,
+) -> bool {
+    use crate::application::scraper::classify_failure;
+    let restricted = |message: &str| classify_failure(message).stops_run();
+    match result {
+        Ok(outcome) => outcome.failed.iter().any(|msg| restricted(msg)),
+        Err(error) => {
+            error
+                .downcast_ref::<crate::application::scraper::ScrapeFailure>()
+                .is_some_and(|failure| failure.outcome.failed.iter().any(|msg| restricted(msg)))
+                || restricted(&format!("{error:#}"))
+        }
+    }
+}
+
 pub(super) fn execute_batch(requests: Vec<ScrapeJob>, cfg: &config::Config) -> Step<()> {
     if requests.is_empty() {
         return Step::Value(());
@@ -44,6 +83,7 @@ pub(super) fn execute_batch(requests: Vec<ScrapeJob>, cfg: &config::Config) -> S
     }
 
     let total = requests.len();
+    let mut blocked_sessions = std::collections::HashSet::new();
     let abort = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let _signals = match crate::process::cancellation::CancellationSignals::register(abort.clone())
     {
@@ -84,6 +124,20 @@ pub(super) fn execute_batch(requests: Vec<ScrapeJob>, cfg: &config::Config) -> S
 
         crate::ui::run_dashboard(state.clone(), abort.clone(), true, || {
             for (i, (req, site, username, _desc)) in requests.iter().enumerate() {
+                let key = session_key(req);
+                if blocked_sessions.contains(&key) {
+                    state
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .finish_failed(i, "session paused after a site restriction");
+                    job_reports.push(vec![(
+                        true,
+                        format!(
+                            "⚠ {site}:{username} skipped: session paused after a site restriction"
+                        ),
+                    )]);
+                    continue;
+                }
                 {
                     let mut st = state.lock().unwrap_or_else(|p| p.into_inner());
                     st.set_running(i);
@@ -157,12 +211,15 @@ pub(super) fn execute_batch(requests: Vec<ScrapeJob>, cfg: &config::Config) -> S
                         }
                     }),
                 };
-                let mut result = crate::application::scraper::scrape_with_hooks(
+                let mut result = crate::application::scraper::scrape_queued(
                     req,
                     false,
                     Some(&mut hooks),
                     &abort,
                 );
+                if restriction_in_result(&result) {
+                    blocked_sessions.insert(key);
+                }
                 drop(hooks);
                 let job_paths = downloaded_by_job[i]
                     .lock()
@@ -254,6 +311,11 @@ pub(super) fn execute_batch(requests: Vec<ScrapeJob>, cfg: &config::Config) -> S
 
     // Non-TTY (CI/pipes): raw inherited output as before
     for (i, (req, site, username, _desc)) in requests.into_iter().enumerate() {
+        let key = session_key(&req);
+        if blocked_sessions.contains(&key) {
+            eprintln!("⚠ {site}:{username} skipped: session paused after a site restriction");
+            continue;
+        }
         println!(
             "→ [{}/{}] Scraping {}:{} — {}",
             i + 1,
@@ -273,7 +335,10 @@ pub(super) fn execute_batch(requests: Vec<ScrapeJob>, cfg: &config::Config) -> S
             on_log: Box::new(|line| eprintln!("{line}")),
         };
         let mut result =
-            crate::application::scraper::scrape_with_hooks(&req, false, Some(&mut hooks), &abort);
+            crate::application::scraper::scrape_queued(&req, false, Some(&mut hooks), &abort);
+        if restriction_in_result(&result) {
+            blocked_sessions.insert(key);
+        }
         drop(hooks);
         if result.is_ok() {
             let dir = crate::config::expand_output_dir(
@@ -301,4 +366,38 @@ pub(super) fn execute_batch(requests: Vec<ScrapeJob>, cfg: &config::Config) -> S
         }
     }
     Step::Value(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{restriction_in_result, session_key};
+    use crate::application::scraper::{ScrapeOutcome, ScrapeRequest};
+
+    #[test]
+    fn restrictions_in_partially_successful_jobs_pause_the_same_session() {
+        let mut outcome = ScrapeOutcome {
+            success_count: 1,
+            ..Default::default()
+        };
+        outcome.failed.push("[rate limited] HTTP Error 429".into());
+        assert!(restriction_in_result(&Ok(outcome)));
+        assert!(!restriction_in_result(&Ok(ScrapeOutcome::default())));
+    }
+
+    #[test]
+    fn distinct_sites_and_sessions_are_not_confused() {
+        let a = ScrapeRequest {
+            url: "https://www.instagram.com/person/".into(),
+            cookies_from_browser: Some("firefox".into()),
+            ..Default::default()
+        };
+        let mut b = a.clone();
+        b.url = "https://www.instagram.com/other/".into();
+        assert_eq!(session_key(&a), session_key(&b));
+        b.cookies_from_browser = Some("brave".into());
+        assert_ne!(session_key(&a), session_key(&b));
+        b.url = "https://www.tiktok.com/@other".into();
+        b.cookies_from_browser = Some("firefox".into());
+        assert_ne!(session_key(&a), session_key(&b));
+    }
 }

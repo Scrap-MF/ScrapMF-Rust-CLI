@@ -153,6 +153,7 @@ impl Provider for Tikstractormf {
             args.push(OsString::from(extra));
         }
 
+        args.push(OsString::from("--stop-on-restriction"));
         args.push(OsString::from(&req.url));
         Ok(args)
     }
@@ -174,6 +175,7 @@ mod tests {
 
     fn request(url: &str) -> ScrapeRequest {
         ScrapeRequest {
+            require_http_guard: false,
             url: url.into(),
             output: None,
             preset: None,
@@ -213,8 +215,7 @@ mod tests {
 
     #[test]
     fn every_constructed_option_exists_in_pinned_tikstractormf_cli() {
-        // The upcoming 1.6.3 patch changes cookie scoping, not this 1.6.0 CLI
-        // contract; every option emitted here remains part of that interface.
+        // The managed CLI must include the restriction control.
         const CLI_OPTIONS: &[&str] = &[
             "--cookies",
             "--cookies-from-browser",
@@ -229,6 +230,7 @@ mod tests {
             "--batch-cooldown",
             "--filename-template",
             "--directory-template",
+            "--stop-on-restriction",
         ];
         let mut req = request("https://www.tiktok.com/@person/stories");
         req.cookies_file = Some("/tmp/cookies.txt".into());

@@ -9,7 +9,7 @@ use ratatui::{
 };
 
 use crate::commands::doctor::{Level, collect};
-use crate::ui::dashboard::TerminalGuard;
+use crate::ui::terminal::{TerminalGuard, View};
 
 pub(crate) fn show() {
     let (lines, _ok) = collect(1);
@@ -27,14 +27,13 @@ pub(crate) fn show() {
         }
     };
 
-    let backend = ratatui::backend::CrosstermBackend::new(std::io::stdout());
-    let Ok(mut terminal) = ratatui::Terminal::new(backend) else {
+    let Ok(mut terminal) = View::new() else {
         drop(guard);
         let _ = crate::commands::doctor::run(1, false);
         return;
     };
 
-    use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers};
+    use crossterm::event::{KeyCode, KeyEventKind, KeyModifiers};
     loop {
         let _ = terminal.draw(|f| {
             let chunks =
@@ -87,13 +86,10 @@ pub(crate) fn show() {
             );
         });
 
-        let has_event =
-            crossterm::event::poll(std::time::Duration::from_millis(100)).unwrap_or(false);
-        if !has_event {
-            continue;
-        }
-        let Ok(Event::Key(key)) = crossterm::event::read() else {
-            continue;
+        let key = match crate::ui::terminal::wait_for_input() {
+            Ok(Some(key)) => key,
+            Ok(None) => continue,
+            Err(_) => break,
         };
         if key.kind != KeyEventKind::Press {
             continue;

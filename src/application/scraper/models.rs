@@ -37,6 +37,8 @@ impl ScrapeOutcome {
 
 #[derive(Clone, Debug, Default)]
 pub struct ScrapeRequest {
+    /// Unattended runs require access to the provider's HTTP responses.
+    pub require_http_guard: bool,
     pub url: String,
     pub output: Option<std::path::PathBuf>,
     pub preset: Option<String>,

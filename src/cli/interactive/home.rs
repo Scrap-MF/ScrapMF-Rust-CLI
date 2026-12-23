@@ -2,9 +2,8 @@
 //! ive::browser`] — left pane = navigation, right pane = live details of the
 //! highlighted entry.
 //!
-//! Enter leaves the alternate screen and dispatches to the existing inquire
-//! flows; returning from a flow re-opens this browser. No mouse capture —
-//! text selection stays available.
+//! Navigation shares the interactive session's alternate screen. No mouse
+//! capture — text selection stays available.
 
 use crate::cli::interactive::browser::{Browser, Mode, Outcome};
 
@@ -16,6 +15,7 @@ pub(crate) enum Action {
     Plugins,
     Setup,
     Doctor,
+    Watch,
     Exit,
 }
 
@@ -33,17 +33,13 @@ fn entries_for(show_setup: bool) -> Vec<(Action, String)> {
         items.push((Action::Setup, crate::i18n::t("setup_menu")));
     }
     items.push((Action::Doctor, crate::i18n::t("doctor")));
+    items.push((Action::Watch, "Watch".into()));
     items.push((Action::Exit, crate::i18n::t("exit")));
     items
 }
 
 fn action_of_for(entries: &[(Action, String)], idx: usize) -> Action {
     entries[idx.min(entries.len() - 1)].0
-}
-
-fn action_of(idx: usize) -> Action {
-    let e = entries();
-    action_of_for(&e, idx)
 }
 
 /// Detail lines for the right pane. Live data where it is cheap.
@@ -138,21 +134,23 @@ fn detail_lines(action: Action) -> Vec<String> {
             crate::i18n::t("doctor_detail_archive").to_string(),
             crate::i18n::t("doctor_detail_tempdir").to_string(),
         ],
+        Action::Watch => vec![crate::i18n::t("watch_detail")],
         Action::Exit => vec![crate::i18n::t("leave_scrapmf").to_string()],
     }
 }
 
 /// Open the home browser. Returns the chosen action, or `None` when the user
-/// quits (`q`/`Esc`/Ctrl-C). The alternate screen is entered/exited inside
-/// the shared browser.
+/// quits (`q`/`Esc`/Ctrl-C).
 pub(crate) fn pick() -> Option<Action> {
     let title = format!("SCRAPMF v{}", env!("CARGO_PKG_VERSION"));
     let mut b = Browser::new(title).mode(Mode::Single);
-    for (action, label) in entries() {
-        b = b.entry(label, detail_lines(action));
+    // Setup availability may change while the user is choosing an action.
+    let displayed = entries();
+    for (action, label) in &displayed {
+        b = b.entry(label, detail_lines(*action));
     }
     match b.run() {
-        Outcome::Picked(i) => Some(action_of(i)),
+        Outcome::Picked(i) => Some(action_of_for(&displayed, i)),
         _ => None,
     }
 }
@@ -165,13 +163,13 @@ mod tests {
     #[test]
     fn entries_are_stable_and_complete() {
         let e = entries_for(true);
-        assert_eq!(e.len(), 6);
+        assert_eq!(e.len(), 7);
         assert_eq!(e[0].1, crate::i18n::t("download_content"));
         assert_eq!(e[3].1, crate::i18n::t("setup_menu"));
         assert_eq!(e.last().unwrap().1, crate::i18n::t("exit"));
 
         let ready = entries_for(false);
-        assert_eq!(ready.len(), 5);
+        assert_eq!(ready.len(), 6);
         assert!(ready.iter().all(|(a, _)| *a != Action::Setup));
         assert_eq!(ready.last().unwrap().1, crate::i18n::t("exit"));
     }
@@ -191,6 +189,7 @@ mod tests {
             Action::Plugins,
             Action::Setup,
             Action::Doctor,
+            Action::Watch,
             Action::Exit,
         ] {
             assert!(!detail_lines(a).is_empty());

@@ -367,7 +367,15 @@ pub fn save(cfg: &Config) -> anyhow::Result<()> {
     for (section, keys) in [
         (
             "general",
-            &["output_dir", "archive", "cookies_from_browser", "language"][..],
+            &[
+                "output_dir",
+                "archive",
+                "cookies_from_browser",
+                "language",
+                "session_interval_seconds",
+                "watch_max_concurrent",
+                "watch_history_days",
+            ][..],
         ),
         ("backend", &["gallery_dl_path", "auto_install_backends"][..]),
         (

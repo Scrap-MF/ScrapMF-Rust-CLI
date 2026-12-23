@@ -1,5 +1,5 @@
 //! Saved task preparation: no prompts, terminal access or execution.
-use crate::application::planner::{AccountCtx, ScrapeJob, jobs_for_account};
+use crate::application::planner::{AccountCtx, AccountLayout, ScrapeJob, plan_account};
 use crate::config::{Config, Task};
 use crate::domain::SessionSelection;
 
@@ -10,6 +10,14 @@ pub struct PreparedTask {
 }
 
 pub fn prepare_task(task: &Task, config: &Config) -> PreparedTask {
+    prepare_with_layout(task, config, AccountLayout::Task)
+}
+
+pub(super) fn prepare_with_layout(
+    task: &Task,
+    config: &Config,
+    layout: AccountLayout,
+) -> PreparedTask {
     let mut prepared = PreparedTask::default();
     let mut sites: Vec<_> = task.accounts.keys().collect();
     sites.sort();
@@ -54,7 +62,8 @@ pub fn prepare_task(task: &Task, config: &Config) -> PreparedTask {
                         &config.general.output_dir,
                     ),
                 };
-                jobs_for_account(&context).map_err(anyhow::Error::msg)
+                plan_account(&context, crate::plugins::tiktok_enabled(), layout)
+                    .map_err(anyhow::Error::msg)
             })();
             match result {
                 Ok(jobs) => prepared.jobs.extend(jobs),
@@ -103,6 +112,52 @@ pub(crate) fn kinds_for_site(
 #[allow(clippy::expect_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn instagram_task_keeps_each_accounts_content_in_its_own_tree() {
+        let task: Task = toml::from_str(
+            r#"
+task = "Seguimiento"
+[[accounts.instagram]]
+username = "ana"
+kinds = ["Posts", "Reels"]
+session = { source = "anonymous" }
+[[accounts.instagram]]
+username = "luis"
+kinds = ["Posts"]
+session = { source = "anonymous" }
+"#,
+        )
+        .expect("task");
+        let mut config = Config::default();
+        let site = config.sites.entry("instagram".into()).or_default();
+        site.extractor.insert("instagram:stories".into(), toml::from_str(
+            r#"directory = ["{scarpmf_root}", "{category}", "{username}", "stories", "{date:%Y}"]"#,
+        ).expect("stories template"));
+        let plan = prepare_task(&task, &config);
+        assert!(plan.rejected.is_empty());
+        assert_eq!(plan.jobs.len(), 2);
+        for ((req, ..), user) in plan.jobs.iter().zip(["ana", "luis"]) {
+            assert_eq!(
+                req.directory_template
+                    .as_deref()
+                    .expect("default directory"),
+                ["Seguimiento", "instagram", user, "{subcategory}"]
+            );
+            let stories = &req.extractor_options["instagram:stories"]["directory"];
+            assert_eq!(
+                stories
+                    .as_array()
+                    .expect("stories")
+                    .iter()
+                    .filter_map(toml::Value::as_str)
+                    .collect::<Vec<_>>(),
+                ["Seguimiento", "instagram", user, "stories", "{date:%Y}"]
+            );
+        }
+        assert_eq!(plan.jobs[0].0.extra_urls.len(), 1);
+        assert!(plan.jobs[1].0.extra_urls.is_empty());
+    }
 
     #[test]
     fn prepare_saved_task_never_prompts_and_keeps_valid_accounts() {

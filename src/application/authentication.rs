@@ -4,6 +4,29 @@ use std::path::PathBuf;
 use crate::config::{Config, TaskAccount};
 use crate::domain::SessionSelection;
 
+/// Inherit the profile as a unit. Older profile editors could save a named
+/// cookie profile alongside a browser or file; the named choice wins.
+pub(crate) fn profile_account(
+    mut account: crate::config::Account,
+    profile: &crate::config::Profile,
+) -> crate::config::Account {
+    if account.cookie_profile.is_none()
+        && account.cookies.is_none()
+        && account.cookies_from_browser.is_none()
+    {
+        account.cookie_profile = profile.cookie_profile.clone();
+        account.cookies = profile.cookies.clone();
+        account.cookies_from_browser = profile.cookies_from_browser.clone();
+    }
+    if account.cookie_profile.is_some() {
+        account.cookies = None;
+        account.cookies_from_browser = None;
+    } else if account.cookies.is_some() {
+        account.cookies_from_browser = None;
+    }
+    account
+}
+
 /// Resolve local references only. Whether a site accepts a session is learned
 /// from the actual extraction, not from an extra preflight network request.
 pub fn resolve_task_session(
@@ -46,23 +69,10 @@ fn resolve_task_session_with(
         }
     });
     let selected = match explicit {
-        SessionSelection::Inherit => {
-            let site = config.sites.get(site);
-            if let Some(name) = site.and_then(|s| s.cookie_profile.clone()) {
-                SessionSelection::Profile(name)
-            } else if let Some(file) = site.and_then(|s| s.cookies.clone()) {
-                SessionSelection::File(file)
-            } else if let Some(browser) = config
-                .general
-                .cookies_from_browser
-                .clone()
-                .or_else(|| site.and_then(|s| s.cookies_from_browser.clone()))
-            {
-                SessionSelection::Browser(browser)
-            } else {
-                SessionSelection::Anonymous
-            }
-        }
+        SessionSelection::Inherit => crate::config::cookies::site_session(
+            config.sites.get(site),
+            config.general.cookies_from_browser.clone(),
+        ),
         source => source,
     };
     match selected {
@@ -93,6 +103,55 @@ fn validate_file(path: &std::path::Path) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[allow(clippy::expect_used)]
+    fn account_profile_beats_inherited_browser_in_manual_and_watch_runs() {
+        let profile = crate::config::Profile {
+            cookies_from_browser: Some("firefox".into()),
+            ..Default::default()
+        };
+        let account = profile_account(
+            crate::config::Account {
+                cookie_profile: Some("chosen".into()),
+                ..Default::default()
+            },
+            &profile,
+        );
+        assert_eq!(account.cookies_from_browser, None);
+        let file = tempfile::NamedTempFile::new().expect("cookie file");
+        std::fs::write(
+            file.path(),
+            ".instagram.com\tTRUE\t/\tTRUE\t0\tsessionid\tsynthetic\n",
+        )
+        .expect("fixture");
+        let task = TaskAccount {
+            account,
+            ..Default::default()
+        };
+        let resolved = resolve_task_session_with(&task, "instagram", &Config::default(), &|name| {
+            (name == "chosen").then(|| file.path().to_owned())
+        })
+        .expect("session");
+        assert_eq!(resolved, SessionSelection::File(file.path().to_owned()));
+    }
+
+    #[test]
+    fn explicit_account_browser_does_not_inherit_profile_file() {
+        let profile = crate::config::Profile {
+            cookies: Some("other.txt".into()),
+            ..Default::default()
+        };
+        let account = profile_account(
+            crate::config::Account {
+                cookies_from_browser: Some("firefox".into()),
+                ..Default::default()
+            },
+            &profile,
+        );
+        assert!(account.cookies.is_none());
+        assert_eq!(account.cookies_from_browser.as_deref(), Some("firefox"));
+    }
 
     #[test]
     fn anonymous_never_inherits_a_browser() {

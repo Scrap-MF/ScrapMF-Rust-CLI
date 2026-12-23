@@ -11,13 +11,37 @@ pub enum FailureKind {
     /// session is fine and the content may be reachable later, so this is the
     /// one kind worth waiting out and retrying.
     RateLimited,
+    /// The site explicitly rejected authentication (HTTP 401).
+    Unauthorized,
+    /// Access was rejected; a 403 is not proof of an expired login or an edge block.
+    AccessDenied,
+    /// The site requires a security verification by the account holder.
+    ChallengeRequired,
+    /// The account requires a checkpoint or has been restricted.
+    AccountRestricted,
     /// Anything else: network errors, extractor bugs, unexpected output.
     Unknown,
 }
 
+impl FailureKind {
+    /// Never continue to the next sub-URL after an access or safety restriction.
+    pub fn stops_run(self) -> bool {
+        matches!(
+            self,
+            Self::RateLimited
+                | Self::Unauthorized
+                | Self::AccessDenied
+                | Self::ChallengeRequired
+                | Self::AccountRestricted
+        )
+    }
+}
+
 /// True when a gallery-dl message shows the site throttled the request.
 pub fn is_rate_limited(msg: &str) -> bool {
-    msg.contains("429 Too Many Requests")
+    msg.to_ascii_lowercase().contains("rate limit exceeded")
+        || (msg.contains("HTTP Error 503") && msg.to_ascii_lowercase().contains("retry-after:"))
+        || msg.contains("429 Too Many Requests")
         || msg.contains("HTTP Error 429")
         || msg.contains("HTTP error 429")
         || msg.contains("Error 429")
@@ -29,23 +53,43 @@ pub fn is_private_warning(msg: &str) -> bool {
     msg.contains("posts are private")
 }
 
-/// Retry budget per sub-extractor after a 429.
-pub(crate) const MAX_RATE_LIMIT_RETRIES: u32 = 2;
-
-/// Backoff before retrying a throttled sub-extractor, in seconds.
-pub(crate) fn rate_limit_backoff_secs(attempt: u32) -> u64 {
-    const BASE: u64 = 60;
-    BASE.saturating_mul(1u64 << attempt.min(4)).min(15 * 60)
-}
-
 /// Classify a sub-extractor error message using gallery-dl's real failure signatures.
 pub fn classify_failure(msg: &str) -> FailureKind {
     if is_rate_limited(msg) {
         return FailureKind::RateLimited;
     }
+    let lower = msg.to_ascii_lowercase();
+    if lower.contains("checkpoint_required")
+        || lower.contains("temporarily blocked from viewing images")
+        || lower.contains("account is temporarily locked")
+        || lower.contains("account temporarily locked")
+        || lower.contains("account suspended")
+        || lower.contains("account disabled")
+        || lower.contains("feedback_required")
+    {
+        return FailureKind::AccountRestricted;
+    }
+    if lower.contains("challenge_required")
+        || lower.contains("http redirect to challenge page")
+        || lower.contains("verify you are human")
+        || lower.contains("challenge required")
+        || lower.contains("verification required")
+    {
+        return FailureKind::ChallengeRequired;
+    }
+    if lower.contains("403 forbidden") || lower.contains("http error 403") {
+        return FailureKind::AccessDenied;
+    }
+    if lower.contains("401 unauthorized")
+        || lower.contains("http error 401")
+        || lower.contains("http redirect to login page")
+        || lower.contains("you must be logged in to continue viewing images")
+        || lower.contains("could not authenticate you")
+        || lower.contains("login_required")
+    {
+        return FailureKind::Unauthorized;
+    }
     if msg.contains("AuthRequired")
-        || msg.contains("401 Unauthorized")
-        || msg.contains("403 Forbidden")
         || msg.contains("login required")
         || msg.contains("Login required to access this profile")
         || msg.contains("private account")
@@ -75,10 +119,6 @@ pub fn is_instagram_posts_pass(url: &str) -> bool {
     let path = path.split(['?', '#']).next().unwrap_or(path);
     let seg = path.trim_end_matches('/');
     !seg.is_empty() && !seg.contains('/')
-}
-
-pub fn is_edge_block(msg: &str) -> bool {
-    msg.contains("403 Forbidden") || msg.contains("HttpError: '403")
 }
 
 /// True when a gallery-dl rehydration run is definitively exhausted.

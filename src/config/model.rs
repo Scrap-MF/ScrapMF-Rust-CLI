@@ -97,6 +97,15 @@ pub struct General {
     /// `<config>/archive/<site>/<account>.jsonl`.
     #[serde(default = "default_true")]
     pub archive: bool,
+    /// Minimum idle time between jobs on the same site and session.
+    #[serde(default = "default_session_interval")]
+    pub session_interval_seconds: u32,
+    /// Maximum concurrent Watch cycles, including jobs queued for a session.
+    #[serde(default = "default_watch_concurrency")]
+    pub watch_max_concurrent: u8,
+    /// Delete Watch history older than this many days. Zero keeps all history.
+    #[serde(default)]
+    pub watch_history_days: u32,
     /// Browser to take session cookies from, for every site.
     ///
     /// This used to be baked into each generated `sites/*.toml` as
@@ -114,6 +123,14 @@ pub struct General {
     /// UI language: "en" (default) or "es".
     #[serde(default = "default_language")]
     pub language: String,
+}
+
+fn default_watch_concurrency() -> u8 {
+    4
+}
+
+fn default_session_interval() -> u32 {
+    2
 }
 
 fn default_language() -> String {
@@ -258,6 +275,9 @@ impl Default for General {
         Self {
             output_dir: PathBuf::from("~/scrapmf"),
             archive: true,
+            session_interval_seconds: default_session_interval(),
+            watch_max_concurrent: default_watch_concurrency(),
+            watch_history_days: 0,
             cookies_from_browser: None,
             language: "en".to_string(),
         }

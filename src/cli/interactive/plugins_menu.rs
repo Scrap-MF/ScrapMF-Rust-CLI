@@ -2,13 +2,12 @@
 //! (update/disable/remove). Thin UI over [`crate::plugins`] logic, rendered
 //! from the plugin registry so future plugins slot in without new menus.
 
-use crate::cli::interactive::{clear_screen, select_menu};
+use crate::cli::interactive::{select_menu, select_menu_with_details};
 use crate::plugins::{self, PluginDef, PluginState, REGISTRY};
 
 /// Entry point from the main menu.
 pub(super) fn menu() {
     loop {
-        clear_screen();
         let mut options: Vec<String> = REGISTRY
             .iter()
             .map(|p| format!("{}  ·  {}", plugin_line(p), status_short(p.id)))
@@ -35,22 +34,19 @@ fn plugin_submenu(def: &PluginDef) {
         return;
     }
     loop {
-        clear_screen();
         let state = state_for(def);
         let status = match &state {
             PluginState::NotInstalled => crate::i18n::t("not_installed"),
             PluginState::Disabled => crate::i18n::t("disabled_files_kept"),
             PluginState::Enabled(v) => crate::i18n::tf("enabled_paren", &[("v", v)]),
         };
-        println!(
-            "{}",
+        let details = vec![
             crate::i18n::tf(
                 "plugin_header",
-                &[("title", def.title), ("vendor", def.vendor)]
-            )
-        );
-        println!("   {status}");
-        println!();
+                &[("title", def.title), ("vendor", def.vendor)],
+            ),
+            status,
+        ];
 
         // Label for the disable action differs by plugin: threads is fully
         // hidden when disabled, while tiktok only drops stories support and
@@ -96,10 +92,13 @@ fn plugin_submenu(def: &PluginDef) {
         }
         options.push("Back".to_string());
 
-        let choice = match select_menu(&crate::i18n::t("action_prompt"), options).prompt() {
-            Ok(c) => c,
-            Err(_) => return,
-        };
+        let choice =
+            match select_menu_with_details(&crate::i18n::t("action_prompt"), details, options)
+                .prompt()
+            {
+                Ok(c) => c,
+                Err(_) => return,
+            };
         match choice.as_str() {
             s if s == crate::i18n::t("back") => return,
             c if c == enable_label || c == update_label => {
@@ -178,7 +177,6 @@ fn plugin_submenu(def: &PluginDef) {
 
 fn termux_scan_submenu(def: &PluginDef) {
     loop {
-        clear_screen();
         let state = crate::plugins::termux_scan_state();
         let status = match &state {
             PluginState::NotInstalled => {
@@ -187,17 +185,15 @@ fn termux_scan_submenu(def: &PluginDef) {
             PluginState::Disabled => crate::i18n::t("disabled_opt_in_enable_scan_gallery"),
             PluginState::Enabled(v) => crate::i18n::tf("enabled_paren", &[("v", v)]),
         };
-        println!(
-            "{}",
+        let details = vec![
             crate::i18n::tf(
                 "plugin_header",
-                &[("title", def.title), ("vendor", def.vendor)]
-            )
-        );
-        println!("   {status}");
-        println!("{}", crate::i18n::t("runs_termux_media_scan_output_dir"));
-        println!("{}", crate::i18n::t("requires_termux_api"));
-        println!();
+                &[("title", def.title), ("vendor", def.vendor)],
+            ),
+            status,
+            crate::i18n::t("runs_termux_media_scan_output_dir"),
+            crate::i18n::t("requires_termux_api"),
+        ];
 
         let mut options: Vec<String> = Vec::new();
         match state {
@@ -216,7 +212,7 @@ fn termux_scan_submenu(def: &PluginDef) {
         }
         options.push("Back".to_string());
 
-        let choice = match select_menu("Action:", options).prompt() {
+        let choice = match select_menu_with_details("Action:", details, options).prompt() {
             Ok(c) => c,
             Err(_) => return,
         };

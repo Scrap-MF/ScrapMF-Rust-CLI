@@ -1,7 +1,5 @@
 use super::ScrapeHooks;
-use super::diagnostics::{
-    FailureKind, MAX_RATE_LIMIT_RETRIES, is_instagram_posts_pass, rate_limit_backoff_secs,
-};
+use super::diagnostics::{FailureKind, is_instagram_posts_pass};
 use super::models::{ScrapeOutcome, ScrapeRequest};
 use super::session_diagnostics::{is_not_found, session_hint};
 
@@ -71,64 +69,11 @@ pub(super) fn annotate_not_found(
     }
 }
 
-pub(super) fn wait_for_retry(abort: &std::sync::atomic::AtomicBool, wait_secs: u64) -> bool {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(wait_secs);
-    loop {
-        if abort.load(std::sync::atomic::Ordering::Relaxed) {
-            return true;
-        }
-        let left = deadline.saturating_duration_since(std::time::Instant::now());
-        if left.is_zero() {
-            return abort.load(std::sync::atomic::Ordering::Relaxed);
-        }
-        std::thread::sleep(left.min(std::time::Duration::from_secs(1)));
-    }
-}
-
-pub(super) enum RateLimitAction {
-    Retried,
-    Aborted,
-    Exhausted,
-}
-
-pub(super) fn maybe_retry_rate_limit(
-    req_abort: &std::sync::atomic::AtomicBool,
-    hooks: Option<&mut ScrapeHooks>,
-    sub_url: &str,
-    attempt: u32,
-) -> RateLimitAction {
-    if attempt >= MAX_RATE_LIMIT_RETRIES || req_abort.load(std::sync::atomic::Ordering::Relaxed) {
-        return RateLimitAction::Exhausted;
-    }
-    let wait = rate_limit_backoff_secs(attempt);
-    tracing::warn!(
-        url = %sub_url,
-        attempt = attempt + 1,
-        wait_secs = wait,
-        "rate limited; backing off before retry"
-    );
-    if let Some(hooks) = hooks {
-        let f = &mut hooks.on_log;
-        f(&format!(
-            "[rate limited] {sub_url}: site throttled this request \
-             (HTTP 429); retrying in {wait}s (attempt {}/{})",
-            attempt + 1,
-            MAX_RATE_LIMIT_RETRIES + 1
-        ));
-    }
-    if wait_for_retry(req_abort, wait) {
-        RateLimitAction::Aborted
-    } else {
-        RateLimitAction::Retried
-    }
-}
-
 pub(super) fn record_failure(
     outcome: &mut ScrapeOutcome,
     kind: FailureKind,
     sub_url: &str,
     msg: &str,
-    attempt: u32,
     e: &anyhow::Error,
 ) {
     match kind {
@@ -138,9 +83,17 @@ pub(super) fn record_failure(
                 .push(format!("[rate limited] {sub_url}: {msg}"));
             tracing::warn!(
                 url = %sub_url,
-                attempts = attempt + 1,
-                "rate limited after retries; giving up"
+                "rate limited; stopping this run without retry"
             );
+        }
+        FailureKind::Unauthorized
+        | FailureKind::AccessDenied
+        | FailureKind::ChallengeRequired
+        | FailureKind::AccountRestricted => {
+            outcome
+                .failed
+                .push(format!("[access restriction] {sub_url}: {msg}"));
+            tracing::warn!(url = %sub_url, error = %e, "access restricted; stopping this run");
         }
         FailureKind::AuthRequired => {
             outcome.skipped.push(format!("{sub_url}: {msg}"));

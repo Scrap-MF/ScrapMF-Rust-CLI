@@ -1,6 +1,7 @@
 //! Stable scraping facade. Callers do not depend on the internal module layout.
 mod diagnostics;
 mod finalization;
+pub mod guard;
 mod models;
 mod routing;
 mod runner;
@@ -17,7 +18,7 @@ pub use diagnostics::{
 };
 pub use models::{OutcomeStatus, ScrapeFailure, ScrapeOutcome, ScrapeRequest};
 pub use routing::provider_for_url;
-pub use service::{ScrapeHooks, scrape, scrape_with_hooks, scrapmf_root};
+pub use service::{ScrapeHooks, scrape, scrape_queued, scrape_with_hooks, scrapmf_root};
 pub use validation::{
     validate_cookies_browser, validate_cookies_file, validate_extra_args, validate_output_path,
     validate_url,

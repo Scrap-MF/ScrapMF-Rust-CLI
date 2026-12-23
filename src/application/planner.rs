@@ -6,6 +6,12 @@ use crate::domain::content::ContentKind;
 
 pub type ScrapeJob = (ScrapeRequest, String, String, String);
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum AccountLayout {
+    Quick,
+    Task,
+}
+
 pub struct AccountCtx {
     pub site: String,
     pub username: String,
@@ -24,10 +30,18 @@ pub struct AccountCtx {
 }
 
 pub fn jobs_for_account(context: &AccountCtx) -> Result<Vec<ScrapeJob>, String> {
-    plan_account(context, crate::plugins::tiktok_enabled())
+    plan_account(
+        context,
+        crate::plugins::tiktok_enabled(),
+        AccountLayout::Quick,
+    )
 }
 
-fn plan_account(context: &AccountCtx, tiktok_enabled: bool) -> Result<Vec<ScrapeJob>, String> {
+pub(super) fn plan_account(
+    context: &AccountCtx,
+    tiktok_enabled: bool,
+    layout: AccountLayout,
+) -> Result<Vec<ScrapeJob>, String> {
     let Some((url, extra_urls)) = select_urls(&context.tagged, &context.kinds) else {
         return Err("no content selected".into());
     };
@@ -37,16 +51,49 @@ fn plan_account(context: &AccountCtx, tiktok_enabled: bool) -> Result<Vec<Scrape
         ..Default::default()
     });
     let root = &root_name;
+    let task_prefix = if layout == AccountLayout::Task {
+        // Account names come from editable TOML, not trusted path components.
+        let valid = |s: &str| {
+            !s.is_empty()
+                && s != "."
+                && s != ".."
+                && s.chars()
+                    .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.' | '@'))
+        };
+        if !valid(&context.username) || !valid(&context.site) {
+            return Err("invalid site or account directory name".into());
+        }
+        Some([root.clone(), context.site.clone(), context.username.clone()])
+    } else {
+        None
+    };
+    let directories = |parts: Vec<String>| match &task_prefix {
+        Some(prefix) => prefix
+            .iter()
+            .cloned()
+            .chain(
+                parts
+                    .into_iter()
+                    .filter(|s| !super::layout::task_prefix_segment(s)),
+            )
+            .collect(),
+        None => flatten_quick_dirs(parts, root),
+    };
     let dirs = context
         .directory_template
         .clone()
-        .map(|dirs| flatten_quick_dirs(dirs, root));
+        .or_else(|| task_prefix.as_ref().map(|_| vec!["{subcategory}".into()]))
+        .map(directories);
     let mut options = context.extractor_options.clone();
     for value in options.values_mut() {
         if let toml::Value::Table(table) = value
             && let Some(directory) = table.get_mut("directory")
         {
-            flatten_for_quick(directory, root);
+            if let Some(prefix) = &task_prefix {
+                super::layout::task_directory(directory, prefix);
+            } else {
+                flatten_for_quick(directory, root);
+            }
         }
     }
     let request = |dirs, extra, extra_urls| {
@@ -82,12 +129,16 @@ fn plan_account(context: &AccountCtx, tiktok_enabled: bool) -> Result<Vec<Scrape
         return Ok(["photos", "videos"]
             .into_iter()
             .map(|kind| {
-                let directory = vec![
-                    root.clone(),
-                    "twitter".into(),
-                    "{user[name]}".into(),
-                    kind.into(),
-                ];
+                let directory = if task_prefix.is_some() {
+                    directories(vec![kind.into()])
+                } else {
+                    vec![
+                        root.clone(),
+                        "twitter".into(),
+                        "{user[name]}".into(),
+                        kind.into(),
+                    ]
+                };
                 let filter = if kind == "photos" {
                     "type == 'photo'"
                 } else {
@@ -127,14 +178,11 @@ fn plan_account(context: &AccountCtx, tiktok_enabled: bool) -> Result<Vec<Scrape
                 })
                 .map(|(_, url)| url.clone());
             let Some(target) = target else { continue };
-            let directory = flatten_quick_dirs(
-                vec![
-                    "{scrapmf_root}".into(),
-                    "{category}".into(),
-                    "{user}".into(),
-                ],
-                root,
-            );
+            let directory = if task_prefix.is_some() {
+                directories(vec![label.into()])
+            } else {
+                vec![root.clone()]
+            };
             let mut req = request(Some(directory), Vec::new(), Vec::new());
             req.url = target;
             if let Some(flag) = flag {
@@ -161,15 +209,12 @@ fn plan_account(context: &AccountCtx, tiktok_enabled: bool) -> Result<Vec<Scrape
             if !context.kinds.contains(&kind) {
                 continue;
             }
-            let directory = flatten_quick_dirs(
-                vec![
-                    "{scrapmf_root}".into(),
-                    "{category}".into(),
-                    "{username}".into(),
-                    label.into(),
-                ],
-                root,
-            );
+            let directory = directories(vec![
+                "{scrapmf_root}".into(),
+                "{category}".into(),
+                "{username}".into(),
+                label.into(),
+            ]);
             let extras = if flag.is_some() {
                 extra_urls.clone()
             } else {
@@ -255,7 +300,7 @@ mod tests {
                 ContentKind::Profile,
             ],
         );
-        let jobs = plan_account(&context, true).expect("plan");
+        let jobs = plan_account(&context, true, AccountLayout::Task).expect("plan");
         assert_eq!(jobs.len(), 4);
         assert!(jobs[0].0.url.ends_with("/posts"));
         assert!(
@@ -282,10 +327,10 @@ mod tests {
         );
         assert!(jobs[3].0.url.ends_with("/avatar"));
         assert!(jobs[3].0.profile_pic_only);
-        for (request, ..) in jobs {
+        for (request, _, _, kind) in jobs {
             assert_eq!(
-                request.directory_template.expect("directory")[0],
-                "saved-task"
+                request.directory_template.expect("directory"),
+                ["saved-task", "tiktok", "person", &kind]
             );
         }
     }
@@ -302,13 +347,14 @@ mod tests {
                 ],
             ),
             false,
+            AccountLayout::Task,
         )
         .expect("plan");
         assert_eq!(jobs.len(), 3);
-        for (request, ..) in &jobs {
+        for (request, _, _, kind) in &jobs {
             assert_eq!(
-                request.directory_template.as_ref().expect("directory")[0],
-                "saved-task"
+                request.directory_template.as_deref().expect("directory"),
+                ["saved-task", "threads", "person", kind]
             );
         }
         assert!(jobs[2].0.profile_pic_only);
@@ -329,7 +375,8 @@ mod tests {
                 3,
             ),
         ] {
-            let jobs = plan_account(&context(site, kinds), false).expect("plan");
+            let jobs =
+                plan_account(&context(site, kinds), false, AccountLayout::Quick).expect("plan");
             assert_eq!(jobs.len(), 1);
             assert_eq!(jobs[0].0.extra_urls.len() + 1, count);
             assert_eq!(
@@ -341,8 +388,12 @@ mod tests {
 
     #[test]
     fn twitter_keeps_photo_and_video_filters() {
-        let jobs =
-            plan_account(&context("twitter", vec![ContentKind::Media]), false).expect("plan");
+        let jobs = plan_account(
+            &context("twitter", vec![ContentKind::Media]),
+            false,
+            AccountLayout::Task,
+        )
+        .expect("plan");
         assert_eq!(jobs.len(), 2);
         for (request, ..) in jobs {
             let media = request

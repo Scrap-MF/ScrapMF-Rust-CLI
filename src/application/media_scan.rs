@@ -398,6 +398,7 @@ mod tests {
     /// given. Exercises `run_scan` directly: the binary path is resolved from the
     /// environment and the plugin toggle from the config file, and this crate
     /// forbids `unsafe`, so the env cannot be pointed at a fixture from a test.
+    #[cfg(unix)]
     fn fake_scanner(name: &str, exit_code: i32) -> (PathBuf, PathBuf) {
         let args_file = tmpdir(&format!("{name}_args")).join("args.txt");
         let script = tmpdir(&format!("{name}_bin")).join("fake-scan.sh");
@@ -415,6 +416,7 @@ mod tests {
         (script, args_file)
     }
 
+    #[cfg(unix)]
     fn recorded_args(args_file: &Path) -> Vec<String> {
         std::fs::read_to_string(args_file)
             .expect("args recorded")
@@ -455,6 +457,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn scan_reports_a_non_zero_exit() {
         let (script, _) = fake_scanner("run_fail", 3);

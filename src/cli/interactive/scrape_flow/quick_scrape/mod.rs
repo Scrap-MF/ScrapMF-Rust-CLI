@@ -21,7 +21,9 @@ use super::jobs_for_account;
 use super::preview_and_execute;
 
 pub(super) fn prompt_quick_scrape() {
-    let cfg = config::load().unwrap_or_default();
+    let Some(cfg) = super::load_scrape_config() else {
+        return;
+    };
 
     // Site selection from sites/*.toml (+ fallbacks)
     let mut fallbacks = vec!["instagram", "twitter", "vsco", "facebook"];
@@ -168,6 +170,10 @@ pub(super) fn prompt_quick_scrape() {
             // Content menu — same cycle as username (choose content before cookies/resolve)
 
             // Site config (raw, not yet baked with username)
+            if let Err(error) = cfg.validate_selection(Some(&site_name)) {
+                crate::cli::interactive::menu::notice(&site_name, &[error.to_string()]);
+                return;
+            }
             let site_cfg = cfg.sites.get(site_name.as_str()).cloned();
             let extractor_options_raw = site_cfg
                 .as_ref()
@@ -175,24 +181,6 @@ pub(super) fn prompt_quick_scrape() {
                 .unwrap_or_default();
             let directory_template_raw =
                 site_cfg.as_ref().and_then(|s| s.directory_template.clone());
-            // Session precedence is resolved once, by the shared helper, so the
-            // wizard cannot drift from the CLI, profiles and tasks: a per-run
-            // pick > a named profile > the site's cookies file > the single
-            // global browser choice > a deprecated per-site field.
-            let session = crate::config::cookies::resolve_session(
-                site_cfg.as_ref().and_then(|s| s.cookie_profile.as_deref()),
-                None,
-                None,
-                cfg.general.cookies_from_browser.clone(),
-                site_cfg.as_ref(),
-            );
-            let (site_cookies_file, site_cookies_browser) = match session {
-                Ok(session) => session,
-                Err(error) => {
-                    crate::output::print_error(&error.to_string());
-                    return;
-                }
-            };
             let rate_limit = site_cfg.as_ref().and_then(|s| s.rate_limit.clone());
             let archive = site_cfg.as_ref().and_then(|s| s.archive.clone());
             let extra_args = site_cfg
@@ -214,16 +202,24 @@ pub(super) fn prompt_quick_scrape() {
                     Step::Back => continue 'kinds,
                     Step::Cancel => return,
                 };
-                let cookie_override = pick.file.clone();
-                let (cookies_file_for_resolve, cookies_browser_for_resolve) =
-                    if let Some(ref ov) = cookie_override {
-                        (Some(ov.as_path()), None)
-                    } else {
-                        (
-                            site_cookies_file.as_deref(),
-                            site_cookies_browser.as_deref(),
-                        )
-                    };
+                let (cookies_file, cookies_from_browser) = match config::cookies::resolve_session(
+                    None,
+                    pick.file,
+                    None,
+                    cfg.general.cookies_from_browser.clone(),
+                    site_cfg.as_ref(),
+                ) {
+                    Ok(session) => session,
+                    Err(error) => {
+                        crate::cli::interactive::menu::notice(&site_name, &[error.to_string()]);
+                        if pick.asked {
+                            continue;
+                        }
+                        return;
+                    }
+                };
+                let cookies_file_for_resolve = cookies_file.as_deref();
+                let cookies_browser_for_resolve = cookies_from_browser.as_deref();
 
                 // Now resolve ID → username if needed, using the final cookies
                 let username = if raw_is_id {
@@ -283,12 +279,6 @@ pub(super) fn prompt_quick_scrape() {
                     ]
                 } else {
                     build_tagged_urls(&site_name, &username)
-                };
-                // Final cookies for the jobs: override wins over site config.
-                let (cookies_file, cookies_from_browser) = if let Some(ref ov) = pick.file {
-                    (Some(ov.clone()), None)
-                } else {
-                    (site_cookies_file.clone(), site_cookies_browser.clone())
                 };
                 let account = AccountCtx {
                     site: site_name.clone(),

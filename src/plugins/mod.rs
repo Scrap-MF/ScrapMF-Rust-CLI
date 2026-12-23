@@ -30,13 +30,26 @@ use std::path::{Path, PathBuf};
 
 /// Exact upstream release scrapmf installs. Bump manually per scrapmf
 /// release (same policy as `application::backend::GALLERY_DL_PIN`).
-pub const THREADSTRACTOR_PIN: &str = "1.4.0";
+pub const THREADSTRACTOR_PIN: &str = "1.5.0";
 
 /// Exact upstream release of the tiktok plugin scrapmf installs.
-pub const TIKSTRACTOR_PIN: &str = "1.6.3";
+pub const TIKSTRACTOR_PIN: &str = "1.7.0";
 
 /// Public PyPI spec used by `pip install` during Enable (tiktok).
-pub const TIKSTRACTOR_SPEC: &str = "tikstractormf[browser,antibot]==1.6.3";
+pub const TIKSTRACTOR_SPEC: &str = "tikstractormf[browser,antibot]==1.7.0";
+
+/// A local installation may differ from the pinned marker. Check the CLI
+/// actually selected for execution before entrusting it with a session.
+pub fn supports_stop_on_restriction(binary: &Path) -> bool {
+    crate::process::Executor::run_capturing(
+        &binary.to_string_lossy(),
+        &[std::ffi::OsString::from("--help")],
+    )
+    .is_ok_and(|output| {
+        output.status.success()
+            && String::from_utf8_lossy(&output.stdout).contains("--stop-on-restriction")
+    })
+}
 
 // ─── Plugin registry ────────────────────────────────────────────────────────
 
@@ -85,7 +98,7 @@ pub fn by_id(id: &str) -> Option<&'static PluginDef> {
 /// Public git source used by `pip install` during Enable.
 pub const THREADSTRACTOR_REPO: &str = "https://github.com/ExtractorsMF/ThreadstractorMF";
 
-const PKG_SPEC: &str = "threadstractormf[browser]==1.4.0";
+const PKG_SPEC: &str = "threadstractormf[browser]==1.5.0";
 
 /// Lifecycle state of the threads plugin.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -405,6 +418,10 @@ pub fn install() -> anyhow::Result<()> {
     let src =
         venv_binary().ok_or_else(|| anyhow::anyhow!("cannot determine Threads entry point"))?;
     verify_plugin_cli_version(&src, THREADSTRACTOR_PIN, "Threads")?;
+    anyhow::ensure!(
+        supports_stop_on_restriction(&src),
+        "Threads lacks --stop-on-restriction"
+    );
     let dst = managed_binary_path()
         .ok_or_else(|| anyhow::anyhow!("cannot determine managed Threads entry point"))?;
     if let Some(parent) = dst.parent() {
@@ -474,6 +491,10 @@ pub fn install_tiktok() -> anyhow::Result<()> {
     let bin = tiktok_venv_binary()
         .ok_or_else(|| anyhow::anyhow!("cannot determine TikTok entry point"))?;
     verify_plugin_cli_version(&bin, TIKSTRACTOR_PIN, "TikTok")?;
+    anyhow::ensure!(
+        supports_stop_on_restriction(&bin),
+        "TikTok lacks --stop-on-restriction"
+    );
 
     if let Some(vf) = tiktok_version_file() {
         std::fs::write(&vf, TIKSTRACTOR_PIN)?;
@@ -684,7 +705,7 @@ mod tests {
 
     #[test]
     fn pkg_spec_pins_version() {
-        assert!(PKG_SPEC.contains("==1.4.0"));
+        assert!(PKG_SPEC.contains(&format!("=={THREADSTRACTOR_PIN}")));
         assert!(PKG_SPEC.starts_with("threadstractormf[browser]"));
         assert!(TIKSTRACTOR_SPEC.contains(&format!("=={TIKSTRACTOR_PIN}")));
     }

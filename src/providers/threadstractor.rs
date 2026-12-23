@@ -214,6 +214,7 @@ impl Provider for Threadstractor {
                 || extra == "--sleep-request"
                 || extra == "--sleep-429"
                 || extra == "--limit-rate"
+                || extra == "--retries"
             {
                 skip_next = true;
                 continue;
@@ -222,6 +223,9 @@ impl Provider for Threadstractor {
         }
 
         // Target URL / @username — threadstractor accepts @user or URL
+        // Keep this after site extra_args: safety must not be overridden by
+        // an old site config or a direct invocation of this provider.
+        args.push(OsString::from("--stop-on-restriction"));
         args.push(OsString::from(&req.url));
         Ok(args)
     }
@@ -275,6 +279,7 @@ mod tests {
 
     fn req(url: &str) -> ScrapeRequest {
         ScrapeRequest {
+            require_http_guard: false,
             url: url.to_string(),
             output: None,
             preset: None,

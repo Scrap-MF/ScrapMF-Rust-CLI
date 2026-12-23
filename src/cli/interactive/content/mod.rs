@@ -3,9 +3,9 @@ use crate::cli::interactive::menu;
 
 pub(super) use crate::domain::content::ContentKind;
 
-pub(super) use crate::application::content::{
-    build_tagged_urls, content_options, resolve_kinds, select_urls,
-};
+#[cfg(test)]
+use crate::application::content::select_urls;
+pub(super) use crate::application::content::{build_tagged_urls, content_options, resolve_kinds};
 
 /// Whether a site offers a content-type menu (multiple content kinds).
 /// Generic sites only have Posts — no menu, auto [Posts].

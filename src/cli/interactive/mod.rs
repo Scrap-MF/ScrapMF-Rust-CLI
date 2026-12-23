@@ -1,12 +1,6 @@
 use inquire::Text;
-use std::io::Write;
-
-pub(super) fn clear_screen() {
-    print!("\x1B[2J\x1B[H");
-    let _ = std::io::stdout().flush();
-    // Header eliminated — all menus now live inside the Browser box
-    // `╭ SCRAPMF vX.Y.Z ─ {context} ─╮`. No ▄▅▆▇ printed here.
-}
+mod watch;
+use crate::ui::terminal::Screen;
 
 /// Decorated select that always renders inside the Browser box
 /// `╭ SCRAPMF vX.Y.Z ─ {prompt} ─╮`. Implements the same `.prompt()` API
@@ -81,10 +75,6 @@ pub(super) fn select_menu_with_details<T: std::fmt::Display + Clone>(
     }
 }
 
-/// Run interactive prompt. All scrape flows (saved profile, URL(s), quick
-/// scrape) run as internal batches via preview_and_execute. The home screen
-/// is a ratatui browser; picking an entry drops to the plain terminal for
-/// its inquire flow and returns to the browser afterwards.
 /// One option of the "Download content" submenu.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ScrapeEntry {
@@ -106,11 +96,23 @@ fn scrape_entry_of(idx: usize) -> Option<ScrapeEntry> {
 }
 
 pub fn run() {
+    let screen = match Screen::enter() {
+        Ok(screen) => screen,
+        Err(error) => {
+            crate::output::print_error(&error.to_string());
+            return;
+        }
+    };
+    navigate();
+    drop(screen);
+    println!("{}", crate::i18n::t("bye"));
+}
+
+fn navigate() {
     use home::Action;
 
     loop {
         let Some(action) = home::pick() else {
-            println!("{}", crate::i18n::t("bye"));
             return;
         };
         match action {
@@ -158,52 +160,32 @@ pub fn run() {
                     _ => None,
                 };
                 match action {
-                    Some(ScrapeEntry::SavedProfile) => {
-                        prompt_scrape_as_profile();
-                        clear_screen();
-                    }
+                    Some(ScrapeEntry::SavedProfile) => prompt_scrape_as_profile(),
                     // Single entry for 1..N URLs: paste, auto-match site by
                     // pattern, run — no per-run prompts ("paste and go").
-                    Some(ScrapeEntry::Urls) => {
-                        scrape_flow::prompt_scrape_direct_urls();
-                        clear_screen();
-                    }
-                    Some(ScrapeEntry::Quick) => {
-                        prompt_quick_scrape();
-                        clear_screen();
-                    }
-                    Some(ScrapeEntry::Tasks) => {
-                        tasks::tasks_menu();
-                        clear_screen();
-                    }
+                    Some(ScrapeEntry::Urls) => scrape_flow::prompt_scrape_direct_urls(),
+                    Some(ScrapeEntry::Quick) => prompt_quick_scrape(),
+                    Some(ScrapeEntry::Tasks) => tasks::tasks_menu(),
                     None => {}
                 }
             }
-            Action::Configuration => {
-                configuration_submenu();
-                clear_screen();
-            }
-            Action::Plugins => {
-                plugins_menu::menu();
-                clear_screen();
-            }
-            Action::Setup => {
+            Action::Configuration => configuration_submenu(),
+            Action::Plugins => plugins_menu::menu(),
+            Action::Setup => Screen::outside(|| {
                 if let Err(e) = crate::commands::setup::run(false) {
                     crate::output::print_error(&format!("{e:#}"));
                 }
                 eprintln!();
                 let mut buf = String::new();
                 let _ = std::io::stdin().read_line(&mut buf);
-                clear_screen();
+            }),
+            Action::Doctor => doctor_view::show(),
+            Action::Watch => {
+                if let Err(error) = watch::menu() {
+                    menu::notice("Watch", &[error.to_string()]);
+                }
             }
-            Action::Doctor => {
-                doctor_view::show();
-                clear_screen();
-            }
-            Action::Exit => {
-                println!("{}", crate::i18n::t("bye"));
-                return;
-            }
+            Action::Exit => return,
         }
     }
 }
@@ -250,7 +232,7 @@ pub(super) fn edit_with_editor(path: &std::path::Path) {
         );
         return;
     }
-    match std::process::Command::new(&editor).arg(path).status() {
+    match Screen::outside(|| std::process::Command::new(&editor).arg(path).status()) {
         Ok(s) if s.success() => {
             // validate
             if let Ok(s) = std::fs::read_to_string(path) {

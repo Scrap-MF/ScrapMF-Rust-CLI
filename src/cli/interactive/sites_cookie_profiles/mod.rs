@@ -5,12 +5,11 @@ mod import;
 use inquire::Text;
 
 use super::super::profiles::{edit_profile_menu, prompt_new_profile_accounts};
-use super::super::{clear_screen, select_menu, theme::render_config};
+use super::super::{select_menu, theme::render_config};
 
 pub(super) fn cookie_profiles_menu() {
     use crate::config::cookies;
     loop {
-        clear_screen();
         let count = cookies::list_profiles().len();
         let browse_label = if count == 0 {
             crate::i18n::t("browse_profiles")
@@ -49,7 +48,6 @@ pub(super) fn manage_profiles() {
     };
     let _ = std::fs::create_dir_all(&dir);
     loop {
-        clear_screen();
         let mut entries: Vec<String> = Vec::new();
         if let Ok(rd) = std::fs::read_dir(&dir) {
             for e in rd.flatten() {

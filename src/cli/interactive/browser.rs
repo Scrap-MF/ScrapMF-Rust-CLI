@@ -14,7 +14,7 @@ use ratatui::{
     widgets::{Block, Paragraph},
 };
 
-use crate::ui::dashboard::TerminalGuard;
+use crate::ui::terminal::{TerminalGuard, View};
 
 /// One navigable row with its right-pane description.
 #[derive(Debug, Clone)]
@@ -270,19 +270,18 @@ fn run_browser(
     let mut went_back = false;
     let mut abandoned = false;
 
-    let backend = ratatui::backend::CrosstermBackend::new(std::io::stdout());
-    let Ok(mut terminal) = ratatui::Terminal::new(backend) else {
+    let Ok(mut terminal) = View::new() else {
         drop(guard);
         return fallback();
     };
 
-    use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers};
+    use crossterm::event::{KeyCode, KeyEventKind, KeyModifiers};
     while !confirmed && !went_back && !abandoned {
         let _ = terminal.draw(|f| {
             let header_len = if header.is_empty() {
                 0
             } else {
-                (header.len() as u16 + 1).min(6)
+                (header.len() as u16 + 2).min(6)
             };
             let chunks = Layout::vertical([
                 Constraint::Length(header_len),
@@ -302,9 +301,13 @@ fn run_browser(
                 f.render_widget(p, chunks[0]);
             }
 
+            let visible = usize::from(chunks[1].height.saturating_sub(2));
+            let offset = (cursor + 1).saturating_sub(visible);
             let rows: Vec<Line> = entries
                 .iter()
                 .enumerate()
+                .skip(offset)
+                .take(visible)
                 .map(|(i, e)| {
                     let is_cursor = i == cursor;
                     let style = if is_cursor {
@@ -340,11 +343,13 @@ fn run_browser(
                 .iter()
                 .map(|s| Line::from(s.as_str()))
                 .collect();
-            let details = Paragraph::new(detail).block(
-                Block::bordered()
-                    .border_set(ratatui::symbols::border::ROUNDED)
-                    .title(" details "),
-            );
+            let details = Paragraph::new(detail)
+                .wrap(ratatui::widgets::Wrap { trim: false })
+                .block(
+                    Block::bordered()
+                        .border_set(ratatui::symbols::border::ROUNDED)
+                        .title(" details "),
+                );
             f.render_widget(details, chunks[2]);
 
             // An explicit hint from the caller wins, so a screen that steps back
@@ -364,13 +369,10 @@ fn run_browser(
             f.render_widget(Paragraph::new(hints), chunks[3]);
         });
 
-        let has_event =
-            crossterm::event::poll(std::time::Duration::from_millis(33)).unwrap_or(false);
-        if !has_event {
-            continue;
-        }
-        let Ok(Event::Key(key)) = crossterm::event::read() else {
-            continue;
+        let key = match crate::ui::terminal::wait_for_input() {
+            Ok(Some(key)) => key,
+            Ok(None) => continue,
+            Err(_) => return Outcome::Abandoned,
         };
         if key.kind != KeyEventKind::Press {
             continue;
@@ -381,6 +383,7 @@ fn run_browser(
         match key.code {
             KeyCode::Up => cursor = cursor.saturating_sub(1),
             KeyCode::Down => cursor = (cursor + 1).min(entries.len() - 1),
+            KeyCode::Home => cursor = 0,
             KeyCode::End => cursor = entries.len() - 1,
             KeyCode::Enter => confirmed = true,
             KeyCode::Char('a' | 'A') if mode == Mode::Multi => {

@@ -108,9 +108,7 @@ fn run_with_report(args: ScrapeArgs, report: &mut ScrapeReport) -> Result<()> {
     // paths: explicit flag > named profile > cookies file > the global browser
     // choice > a site file that still carries the deprecated field.
     let (cookies_file, cookies_from_browser) = crate::config::cookies::resolve_session(
-        resolved_site
-            .as_ref()
-            .and_then(|(_, s)| s.cookie_profile.as_deref()),
+        None,
         cookies.clone(),
         cookies_from_browser.clone(),
         cfg.general.cookies_from_browser.clone(),
@@ -120,6 +118,7 @@ fn run_with_report(args: ScrapeArgs, report: &mut ScrapeReport) -> Result<()> {
 
     // 4d. Build ScrapeRequest DTO (site > preset > CLI)
     let req = ScrapeRequest {
+        require_http_guard: false,
         url: validated.as_str().to_string(),
         output: effective_output.clone(),
         preset: preset

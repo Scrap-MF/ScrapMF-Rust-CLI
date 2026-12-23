@@ -179,28 +179,7 @@ fn step_line(name: &str, index: usize, total: usize, current: usize) -> (String,
     (text, mark)
 }
 
-/// Terminal guard restoring the normal terminal on drop (panic-safe).
-pub(crate) struct TerminalGuard;
-
-impl TerminalGuard {
-    pub(crate) fn enter() -> std::io::Result<Self> {
-        crossterm::terminal::enable_raw_mode()?;
-        if let Err(error) =
-            crossterm::execute!(std::io::stdout(), crossterm::terminal::EnterAlternateScreen)
-        {
-            let _ = crossterm::terminal::disable_raw_mode();
-            return Err(error);
-        }
-        Ok(Self)
-    }
-}
-
-impl Drop for TerminalGuard {
-    fn drop(&mut self) {
-        let _ = crossterm::execute!(std::io::stdout(), crossterm::terminal::LeaveAlternateScreen);
-        let _ = crossterm::terminal::disable_raw_mode();
-    }
-}
+use super::terminal::{TerminalGuard, View};
 
 fn draw(
     f: &mut ratatui::Frame,
@@ -358,16 +337,6 @@ pub fn run_dashboard<F, R>(
 where
     F: FnOnce() -> R,
 {
-    // Restore the terminal on panic so a crash does not leave the console
-    // in raw mode / alternate screen (which makes text look garbled and
-    // prevents Ctrl+C / Alt+F4 from working normally).
-    let original_hook = std::panic::take_hook();
-    std::panic::set_hook(Box::new(move |info| {
-        let _ = crossterm::terminal::disable_raw_mode();
-        let _ = crossterm::execute!(std::io::stdout(), crossterm::terminal::LeaveAlternateScreen);
-        original_hook(info);
-    }));
-
     let guard = match TerminalGuard::enter() {
         Ok(guard) => guard,
         Err(e) => {
@@ -394,8 +363,7 @@ where
     }
     let handle = std::thread::spawn(move || {
         let _exit = RenderExit(render_exit.clone(), render_abort.clone());
-        let backend = ratatui::backend::CrosstermBackend::new(std::io::stdout());
-        let mut terminal = match ratatui::Terminal::new(backend) {
+        let mut terminal = match View::new() {
             Ok(t) => t,
             Err(_) => return,
         };

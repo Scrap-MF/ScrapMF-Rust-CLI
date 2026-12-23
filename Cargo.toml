@@ -1,6 +1,6 @@
 [package]
 name = "scrapmf"
-version = "1.5.18"
+version = "1.6.0"
 edition = "2024"
 rust-version = "1.88"
 description = "Safe, interactive archiver for social media galleries"
@@ -44,6 +44,7 @@ tempfile = "3.27.0"
 hex = "0.4"
 fs2 = "0.4"
 signal-hook = { version = "0.3", default-features = false }
+httpdate = "1"
 
 [target.'cfg(windows)'.dependencies]
 # Windows-only key recovery. Unix uses the native keyring/cookie adapters.
@@ -71,7 +72,8 @@ lto = true
 strip = true
 codegen-units = 1
 opt-level = "z"
-panic = "abort"
+# Watch catches worker panics to record a failed cycle and keep other monitors running.
+panic = "unwind"
 debug = false
 overflow-checks = true
 

@@ -19,6 +19,7 @@ use super::{profile_path, save_profile, to_netscape_with_source};
 #[cfg(test)]
 use super::{resolve_session, to_netscape};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 
 // ─── Site domains ───────────────────────────────────────────────────────────
 
@@ -47,6 +48,14 @@ fn newest_firefox_cookie_db() -> Option<PathBuf> {
 ///
 /// Uses bundled SQLite; no Python or sqlite3 executable is required.
 pub fn capture_firefox(sites: &[String], profile_name: &str) -> Result<(PathBuf, usize), String> {
+    capture_firefox_with_cancel(sites, profile_name, &AtomicBool::new(false))
+}
+
+pub(crate) fn capture_firefox_with_cancel(
+    sites: &[String],
+    profile_name: &str,
+    abort: &AtomicBool,
+) -> Result<(PathBuf, usize), String> {
     if sites.is_empty() {
         return Err("no networks selected".to_string());
     }
@@ -62,7 +71,7 @@ pub fn capture_firefox(sites: &[String], profile_name: &str) -> Result<(PathBuf,
     // users cannot guess or pre-create the path (symlink/TOCTOU hardening).
     let tmp_dir = tempfile::TempDir::new().map_err(|e| format!("create temp dir: {e}"))?;
     let tmp = tmp_dir.path().join("cookies.sqlite");
-    super::firefox::snapshot_database(&db, &tmp)?;
+    super::firefox::snapshot_database(&db, &tmp, abort, std::time::Duration::from_secs(5))?;
     crate::config::fs::restrict_perms(&tmp, false);
 
     let result = (|| {

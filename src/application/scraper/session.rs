@@ -8,6 +8,7 @@ pub(super) fn needs_capture(windows: bool, flatpak: bool, family: &str) -> bool 
 /// Keep the returned directory alive until all backend processes have finished.
 pub(super) fn prepare_browser_session(
     req: &mut ScrapeRequest,
+    abort: &std::sync::atomic::AtomicBool,
 ) -> anyhow::Result<Option<tempfile::TempDir>> {
     if req.cookies_file.is_some() {
         req.cookies_from_browser = None;
@@ -18,7 +19,10 @@ pub(super) fn prepare_browser_session(
     };
     let family = browser.split(':').next().unwrap_or(browser);
     let flatpak = crate::config::cookies::is_flatpak_browser(family);
-    if !needs_capture(cfg!(windows), flatpak, family) {
+    let native = !browser.contains(':')
+        && crate::sites::registry::find_by_url(&req.url).is_some()
+        && crate::browsers::resolve_channel(browser).is_some();
+    if !native && !needs_capture(cfg!(windows), flatpak, family) {
         return Ok(None);
     }
     anyhow::ensure!(
@@ -46,16 +50,24 @@ pub(super) fn prepare_browser_session(
             .to_string_lossy()
     );
     let captured = if family == "firefox" {
-        crate::config::cookies::capture_firefox(&networks, &name)
+        crate::config::cookies::capture_firefox_with_cancel(&networks, &name, abort)
     } else {
         crate::config::cookies::capture_chromium(browser, &networks, &name)
     }
-    .map_err(anyhow::Error::msg)?;
+    .map_err(|error| {
+        if abort.load(std::sync::atomic::Ordering::Relaxed) {
+            crate::error::ScrapmfError::Aborted.into()
+        } else {
+            anyhow::Error::msg(error)
+        }
+    })?;
     let destination = work.path().join("cookies.txt");
     // Copy rather than rename: the config and temp directories may be on
     // different filesystems. Both directories are private before any write.
-    std::fs::copy(&captured.0, &destination)?;
+    let copy = std::fs::copy(&captured.0, &destination);
     std::fs::remove_file(captured.0)?;
+    copy?;
+    crate::config::restrict_perms(&destination, false);
     req.cookies_file = Some(destination);
     req.cookies_from_browser = None;
     Ok(Some(work))

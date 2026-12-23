@@ -164,10 +164,51 @@ impl Executor {
         )
     }
 
+    /// Stop and kill the child when the stderr callback marks a site
+    /// restriction, without setting the user's cancellation flag.
+    pub fn run_streaming_stopping_on(
+        binary: &str,
+        args: &[OsString],
+        abort: &std::sync::atomic::AtomicBool,
+        stop: &std::sync::atomic::AtomicBool,
+        on_stdout_line: &mut dyn FnMut(&str),
+        on_stderr_line: &mut dyn FnMut(&str),
+    ) -> Result<std::process::ExitStatus, ScrapmfError> {
+        Self::run_streaming_impl(
+            binary,
+            args,
+            abort,
+            Some(stop),
+            super::ProcessLimits::streaming(),
+            on_stdout_line,
+            on_stderr_line,
+        )
+    }
+
     pub fn run_streaming_with_limits(
         binary: &str,
         args: &[OsString],
         abort: &std::sync::atomic::AtomicBool,
+        limits: super::ProcessLimits,
+        on_stdout_line: &mut dyn FnMut(&str),
+        on_stderr_line: &mut dyn FnMut(&str),
+    ) -> Result<std::process::ExitStatus, ScrapmfError> {
+        Self::run_streaming_impl(
+            binary,
+            args,
+            abort,
+            None,
+            limits,
+            on_stdout_line,
+            on_stderr_line,
+        )
+    }
+
+    fn run_streaming_impl(
+        binary: &str,
+        args: &[OsString],
+        abort: &std::sync::atomic::AtomicBool,
+        stop: Option<&std::sync::atomic::AtomicBool>,
         limits: super::ProcessLimits,
         on_stdout_line: &mut dyn FnMut(&str),
         on_stderr_line: &mut dyn FnMut(&str),
@@ -199,7 +240,12 @@ impl Executor {
                                 stderr_tail.pop_front();
                             }
                             stderr_tail.push_back(line.to_string());
-                        })
+                        })?;
+                        if stop.is_some_and(|stop| stop.load(std::sync::atomic::Ordering::Relaxed))
+                        {
+                            return Err(ScrapmfError::SiteRestricted);
+                        }
+                        Ok(())
                     }
                 },
             )?;
@@ -239,12 +285,34 @@ impl Executor {
         command: &mut Command,
         limits: super::ProcessLimits,
     ) -> Result<Output, ScrapmfError> {
+        let output = Self::capture_status(command, limits)?;
+        Self::check_output(command, output)
+    }
+
+    /// A keyring lookup may miss before another candidate succeeds. Never log
+    /// its arguments or output, even when diagnostic logging is enabled.
+    pub(crate) fn probe_keyring(command: &mut Command) -> Result<Output, ScrapmfError> {
+        let output = Self::capture_status(command, super::ProcessLimits::probe())?;
+        if !output.status.success() {
+            tracing::debug!(
+                binary = %command.get_program().to_string_lossy(),
+                code = %crate::error::exit_code_label(output.status.code()),
+                "keyring lookup unsuccessful"
+            );
+        }
+        Ok(output)
+    }
+
+    fn capture_status(
+        command: &mut Command,
+        limits: super::ProcessLimits,
+    ) -> Result<Output, ScrapmfError> {
         let abort = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let _signals = super::cancellation::CancellationSignals::register(abort.clone())?;
         if super::cancellation::received_signal() {
             abort.store(true, std::sync::atomic::Ordering::Relaxed);
         }
-        Self::capture_command_with_limits(command, limits, &abort)
+        Self::collect_output(command, limits, &abort)
     }
 
     pub fn capture_command_with_limits(
@@ -252,8 +320,16 @@ impl Executor {
         limits: super::ProcessLimits,
         abort: &std::sync::atomic::AtomicBool,
     ) -> Result<Output, ScrapmfError> {
+        let output = Self::collect_output(command, limits, abort)?;
+        Self::check_output(command, output)
+    }
+
+    fn collect_output(
+        command: &mut Command,
+        limits: super::ProcessLimits,
+        abort: &std::sync::atomic::AtomicBool,
+    ) -> Result<Output, ScrapmfError> {
         use super::bounded::Stream;
-        let binary = command.get_program().to_string_lossy().into_owned();
         apply_managed_path(command);
         command.stdin(std::process::Stdio::null());
         let mut stdout = Vec::new();
@@ -265,12 +341,16 @@ impl Executor {
             }
             Ok(())
         })?;
-        let output = Output {
+        Ok(Output {
             status,
             stdout,
             stderr,
-        };
+        })
+    }
+
+    fn check_output(command: &Command, output: Output) -> Result<Output, ScrapmfError> {
         if !output.status.success() {
+            let binary = command.get_program().to_string_lossy();
             let stderr = String::from_utf8_lossy(&output.stderr).to_string();
             let truncated = stderr
                 .lines()
@@ -314,6 +394,53 @@ impl Executor {
 mod tests {
     use super::Executor;
     use std::ffi::OsString;
+
+    #[cfg(unix)]
+    #[test]
+    fn keyring_misses_do_not_emit_backend_errors_or_expose_output() {
+        use std::process::Command;
+        // Isolate tracing's process-wide interest cache from concurrent tests
+        // which initialize the same callsites without a subscriber.
+        const CHILD: &str = "SCRAPMF_TEST_KEYRING_LOG";
+        if std::env::var_os(CHILD).is_none() {
+            let output = Command::new(std::env::current_exe().unwrap())
+                .arg("keyring_misses_do_not_emit_backend_errors_or_expose_output")
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            return;
+        }
+        let log = tempfile::NamedTempFile::new().unwrap();
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::DEBUG)
+            .with_writer(log.reopen().unwrap())
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            for code in [1, 4] {
+                let output = Executor::probe_keyring(
+                    Command::new("sh")
+                        .args(["-c", &format!("echo private-marker >&2; exit {code}")]),
+                )
+                .unwrap();
+                assert_eq!(output.status.code(), Some(code));
+            }
+            let output =
+                Executor::probe_keyring(Command::new("sh").args(["-c", "printf private-marker"]))
+                    .unwrap();
+            assert_eq!(output.stdout, b"private-marker");
+        });
+        let text = std::fs::read_to_string(log.path()).unwrap();
+        assert!(text.contains("keyring lookup unsuccessful"));
+        assert!(
+            !text.contains("ERROR") && !text.contains("private-marker"),
+            "{text}"
+        );
+        assert!(matches!(
+            Executor::run_capturing("sh", &["-c".into(), "exit 4".into()]),
+            Err(crate::error::ScrapmfError::BackendFailed { code: Some(4), .. })
+        ));
+    }
 
     #[cfg(unix)]
     #[test]

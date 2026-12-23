@@ -41,6 +41,16 @@ pub(super) fn direct_url_jobs(urls: &[String], cfg: &config::Config) -> Vec<Scra
 
 use super::menu::Step;
 
+pub(super) fn load_scrape_config() -> Option<config::Config> {
+    match config::load() {
+        Ok(cfg) => Some(cfg),
+        Err(error) => {
+            super::menu::notice(&crate::i18n::t("download_content"), &[error.to_string()]);
+            None
+        }
+    }
+}
+
 /// A job as the preview and the dashboard pass it around:
 /// `(request, site key, label shown in the UI, content description)`.
 pub(super) use crate::application::planner::{ScrapeJob, jobs_for_account};
@@ -97,22 +107,7 @@ pub(super) fn auto_match_site_key(
     cfg: &config::Config,
     url: &str,
 ) -> Option<(String, crate::config::Site)> {
-    // Longest matching pattern wins across BOTH config fields (pattern and
-    // patterns[]), mirroring config::site_matches semantics.
-    let mut best: Option<(usize, &String, &crate::config::Site)> = None;
-    for (key, site) in cfg.sites.iter() {
-        let candidates = site
-            .pattern
-            .iter()
-            .map(String::as_str)
-            .chain(site.patterns.iter().map(String::as_str));
-        for pat in candidates {
-            if url.contains(pat) && best.as_ref().is_none_or(|(len, _, _)| pat.len() > *len) {
-                best = Some((pat.len(), key, site));
-            }
-        }
-    }
-    best.map(|(_, k, s)| (k.clone(), s.clone()))
+    config::resolve_site(url, None, cfg).map(|(key, site)| (key.clone(), site.clone()))
 }
 
 #[cfg(test)]

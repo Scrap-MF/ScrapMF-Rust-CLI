@@ -39,11 +39,23 @@ fn resolve_with_fallback(
     api_success: bool,
     gallery_success: bool,
 ) -> bool {
+    resolve_with_status(root, file, browser, api_success, gallery_success, None)
+}
+
+fn resolve_with_status(
+    root: &Path,
+    file: Option<&Path>,
+    browser: Option<&str>,
+    api_success: bool,
+    gallery_success: bool,
+    status: Option<&str>,
+) -> bool {
     let bin = root.join("bin");
     std::fs::create_dir_all(&bin).expect("bin");
     script(
         &bin.join("curl"),
-        r#"printf '%s\n' "$@" > "$SCRAPMF_TEST_CURL_ARGS"
+        r#"printf 'called\n' >> "$SCRAPMF_TEST_CURL_CALLS"
+printf '%s\n' "$@" > "$SCRAPMF_TEST_CURL_ARGS"
 previous=
 for arg in "$@"; do
     if [ "$previous" = "--cookie" ]; then
@@ -51,7 +63,10 @@ for arg in "$@"; do
     fi
     previous=$arg
 done
-printf '%s\n' "$SCRAPMF_TEST_API_RESPONSE""#,
+printf '%s\n' "$SCRAPMF_TEST_API_RESPONSE"
+if [ -n "$SCRAPMF_TEST_API_STATUS" ]; then
+    printf '%s' "$SCRAPMF_TEST_API_STATUS"
+fi"#,
     );
     script(
         &bin.join("gallery-dl"),
@@ -86,6 +101,7 @@ fi"#,
         .env("SCRAPMF_GALLERY_DL", bin.join("gallery-dl"))
         .env("SCRAPMF_TEST_RESOLVER_CHILD", "1")
         .env("SCRAPMF_TEST_CURL_ARGS", root.join("curl-args"))
+        .env("SCRAPMF_TEST_CURL_CALLS", root.join("curl-calls"))
         .env("SCRAPMF_TEST_COOKIE_MODE", root.join("cookie-mode"))
         .env("SCRAPMF_TEST_GALLERY_ARGS", root.join("gallery-args"))
         .env("SCRAPMF_TEST_GALLERY_SUCCESS", gallery_success.to_string())
@@ -99,6 +115,11 @@ fi"#,
         )
         .env_remove("SCRAPMF_TEST_COOKIE_FILE")
         .env_remove("SCRAPMF_TEST_COOKIE_BROWSER");
+    if let Some(status) = status {
+        command.env("SCRAPMF_TEST_API_STATUS", status);
+    } else {
+        command.env_remove("SCRAPMF_TEST_API_STATUS");
+    }
     if let Some(file) = file {
         command.env("SCRAPMF_TEST_COOKIE_FILE", file);
     }
@@ -114,6 +135,27 @@ fi"#,
     // A missing completion file must fail even if the harness ran zero tests.
     let result = std::fs::read_to_string(root.join("resolver-result")).expect("child completed");
     result == "ok"
+}
+
+#[test]
+fn restricted_api_never_tries_a_second_host_or_gallery_dl() {
+    for status in ["429", "403", "401"] {
+        let root = tempfile::tempdir().expect("tempdir");
+        assert!(!resolve_with_status(
+            root.path(),
+            None,
+            None,
+            false,
+            true,
+            Some(status),
+        ));
+        assert_eq!(
+            std::fs::read_to_string(root.path().join("curl-calls")).expect("API called"),
+            "called\n",
+            "HTTP {status} must not trigger a second attempt"
+        );
+        assert!(!root.path().join("gallery-args").exists());
+    }
 }
 
 #[test]

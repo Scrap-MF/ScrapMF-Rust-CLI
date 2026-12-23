@@ -41,6 +41,27 @@ pub fn flatten_quick_dirs(directories: Vec<String>, root: &str) -> Vec<String> {
     }
 }
 
+pub(super) fn task_prefix_segment(segment: &str) -> bool {
+    is_identity_segment(segment) || matches!(segment, "{scrapmf_root}" | "{scarpmf_root}")
+}
+
+/// A task owns the first three directories; site templates still control
+/// everything below them (including conditional and dated directories).
+pub(super) fn task_directory(value: &mut toml::Value, prefix: &[String; 3]) {
+    match value {
+        toml::Value::Table(branches) => {
+            for (_, directory) in branches.iter_mut() {
+                task_directory(directory, prefix);
+            }
+        }
+        toml::Value::Array(parts) => {
+            parts.retain(|part| !part.as_str().is_some_and(task_prefix_segment));
+            parts.splice(0..0, prefix.iter().cloned().map(toml::Value::String));
+        }
+        _ => {}
+    }
+}
+
 pub fn apply_quick_override(
     options: &mut std::collections::HashMap<String, toml::Value>,
     directory: &mut Option<Vec<String>>,

@@ -96,11 +96,14 @@ pub(super) fn prompt_cookie_override(sites: &[String]) -> Step<CookiePick> {
     let file = if index == 0 {
         None
     } else {
-        ranked
-            .get(index - 1)
-            .map(|(_, name)| name)
-            .and_then(|name| cookies::profile_path(name))
-            .filter(|p| p.exists())
+        let name = &ranked[index - 1].1;
+        match cookies::resolve_session(Some(name), None, None, None, None) {
+            Ok((file, _)) => file,
+            Err(error) => {
+                crate::cli::interactive::menu::notice(title, &[error.to_string()]);
+                return Step::Back;
+            }
+        }
     };
     Step::Value(CookiePick { file, asked: true })
 }

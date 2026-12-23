@@ -31,7 +31,7 @@ use runner::run_task;
 /// `Option<T>` cannot carry both, and conflating them is what made Ctrl+C a
 /// dead key here: every helper returned `None` for "stepped back" *and* for
 /// crate::i18n::t("abandoned"), so leaving without saving was the same gesture as going back.
-enum Answer<T> {
+pub(super) enum Answer<T> {
     Value(T),
     /// Esc — return to the previous question.
     Back,
@@ -194,12 +194,7 @@ fn task_menu(id: &str, task: &Task, cfg: &config::Config, notice: &mut Option<St
     };
     match action {
         TaskAction::Run => {
-            match run_task(task, cfg) {
-                Step::Value(()) => super::clear_screen(),
-                // Esc at the preview steps back inside the task rather than
-                // out of the list.
-                Step::Back | Step::Cancel => {}
-            }
+            let _ = run_task(task, cfg);
         }
         TaskAction::Edit => {
             let outcome = create_task(Some(task.clone()));
@@ -307,7 +302,11 @@ fn create_task(existing: Option<Task>) -> Created {
                 None => return Created::Cancelled,
             }
         } else {
-            match ask_site(&name, &site_opts, previous_site.as_deref()) {
+            match ask_site(
+                &crate::i18n::tf("task_site_title", &[("task", &name)]),
+                &site_opts,
+                previous_site.as_deref(),
+            ) {
                 Answer::Value(s) => s,
                 // Ctrl+C leaves without writing, always.
                 Answer::Abort => return Created::Cancelled,
@@ -575,7 +574,11 @@ fn ask_task_name() -> Answer<String> {
     }
 }
 
-fn ask_site(task: &str, site_opts: &[String], previous: Option<&str>) -> Answer<String> {
+pub(super) fn ask_site(
+    title: &str,
+    site_opts: &[String],
+    previous: Option<&str>,
+) -> Answer<String> {
     let site_list: Vec<(String, Vec<String>)> = site_opts
         .iter()
         .map(|s| {
@@ -596,11 +599,7 @@ fn ask_site(task: &str, site_opts: &[String], previous: Option<&str>) -> Answer<
     let initial = previous
         .and_then(|p| site_opts.iter().position(|s| s == p))
         .unwrap_or(0);
-    let picked = menu::pick_single_back_at(
-        &crate::i18n::tf("task_site_title", &[("task", task)]),
-        site_list,
-        initial,
-    );
+    let picked = menu::pick_single_back_at(title, site_list, initial);
     match picked {
         Step::Value(i) => match site_opts.get(i) {
             Some(s) => Answer::Value(s.clone()),
@@ -640,6 +639,13 @@ fn ask_username(site: &str, previous: Option<&str>) -> Answer<String> {
 /// for this site come first — offering a session that cannot authenticate the
 /// account is worse than offering none.
 fn pick_cookie_for(site: &str) -> Answer<SessionSelection> {
+    choose_session(site, None)
+}
+
+pub(super) fn choose_session(
+    site: &str,
+    previous: Option<&SessionSelection>,
+) -> Answer<SessionSelection> {
     use crate::config::cookies;
     let stored = cookies::list_profiles();
     let sites = vec![site.to_string()];
@@ -668,19 +674,85 @@ fn pick_cookie_for(site: &str) -> Answer<SessionSelection> {
             }],
         ));
     }
-    match menu::pick_single_back(
-        &crate::i18n::tf("cookies_for_site", &[("site", site)]),
-        entries,
-    ) {
-        // Index 0 is the site default, an explicit answer rather than a skip.
-        Step::Value(0) => Answer::Value(SessionSelection::Inherit),
-        Step::Value(1) => Answer::Value(SessionSelection::Anonymous),
-        Step::Value(i) => match ranked.get(i - 2) {
-            Some((_, name)) => Answer::Value(SessionSelection::Profile(name.clone())),
-            None => Answer::Back,
-        },
-        Step::Back => Answer::Back,
-        Step::Cancel => Answer::Abort,
+    let browser = entries.len();
+    entries.push((
+        crate::i18n::t("watch_browser"),
+        vec![crate::i18n::t("watch_browser_help")],
+    ));
+    entries.push((
+        crate::i18n::t("watch_file"),
+        vec![crate::i18n::t("watch_file_help")],
+    ));
+    let initial = match previous {
+        Some(SessionSelection::Anonymous) => 1,
+        Some(SessionSelection::Profile(name)) => ranked
+            .iter()
+            .position(|(_, n)| n == name)
+            .map_or(0, |i| i + 2),
+        Some(SessionSelection::Browser(_)) => browser,
+        Some(SessionSelection::File(_)) => browser + 1,
+        _ => 0,
+    };
+    loop {
+        match menu::pick_single_back_at(
+            &crate::i18n::tf("cookies_for_site", &[("site", site)]),
+            entries.clone(),
+            initial,
+        ) {
+            // Index 0 is the site default, an explicit answer rather than a skip.
+            Step::Value(0) => return Answer::Value(SessionSelection::Inherit),
+            Step::Value(1) => return Answer::Value(SessionSelection::Anonymous),
+            Step::Value(i) if i == browser => {
+                let channels = crate::browsers::CHANNELS;
+                let opts = channels
+                    .iter()
+                    .map(|c| {
+                        (
+                            c.display.to_owned(),
+                            vec![crate::i18n::t("watch_browser_help")],
+                        )
+                    })
+                    .collect();
+                match menu::pick_single_back(&crate::i18n::t("watch_browser"), opts) {
+                    Step::Value(idx) => {
+                        return Answer::Value(SessionSelection::Browser(channels[idx].id.into()));
+                    }
+                    Step::Cancel => return Answer::Abort,
+                    Step::Back => continue,
+                }
+            }
+            Step::Value(i) if i == browser + 1 => {
+                let initial = match previous {
+                    Some(SessionSelection::File(p)) => p.to_string_lossy().to_string(),
+                    _ => String::new(),
+                };
+                match menu::input_text_back(
+                    site,
+                    &crate::i18n::t("watch_file"),
+                    "~/cookies.txt",
+                    &crate::i18n::t("watch_file_help"),
+                    &initial,
+                ) {
+                    Step::Value(path) => {
+                        let path = config::expand_output_dir(std::path::Path::new(path.trim()));
+                        if path.is_absolute() && path.is_file() {
+                            return Answer::Value(SessionSelection::File(path));
+                        }
+                        menu::notice(site, &[crate::i18n::t("watch_file_help")]);
+                    }
+                    Step::Cancel => return Answer::Abort,
+                    Step::Back => continue,
+                }
+            }
+            Step::Value(i) => {
+                return match ranked.get(i - 2) {
+                    Some((_, name)) => Answer::Value(SessionSelection::Profile(name.clone())),
+                    None => Answer::Back,
+                };
+            }
+            Step::Back => return Answer::Back,
+            Step::Cancel => return Answer::Abort,
+        }
     }
 }
 

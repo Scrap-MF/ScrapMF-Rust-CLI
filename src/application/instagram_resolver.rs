@@ -41,24 +41,48 @@ pub fn resolve_instagram_username(
     if !is_id_like(&id) {
         anyhow::bail!("not an ID-like value");
     }
-    // Capture once and share the exact snapshot with both lookup methods.
-    // A failed explicit session must never fall back to another browser.
-    let captured = if cookies_file.is_none() {
-        cookies_browser.map(capture_browser).transpose()?
-    } else {
-        None
+    let url = format!("https://www.instagram.com/{id}/");
+    let guard_req = crate::application::scraper::ScrapeRequest {
+        url: url.clone(),
+        cookies_file: cookies_file.map(Path::to_path_buf),
+        cookies_from_browser: cookies_browser.map(str::to_string),
+        ..Default::default()
     };
-    let cookies_file = cookies_file.or_else(|| captured.as_ref().map(|c| c.path.as_path()));
-    if let Ok(u) = resolve_via_ig_api(&id, cookies_file) {
-        return Ok(u);
+    let captured = cookies_browser
+        .filter(|_| cookies_file.is_none())
+        .map(|browser| capture_browser(browser, "instagram"))
+        .transpose()?;
+    let snapshot = captured.as_ref().map(|c| c.path.as_path());
+    let guards = crate::application::scraper::guard::SessionGuards::acquire(&guard_req, snapshot)?;
+    let result = resolve_with_session(&id, cookies_file.or(snapshot));
+    if let Err(error) = &result {
+        let kind = crate::application::scraper::classify_failure(&error.to_string());
+        if kind.stops_run() {
+            guards.block(&url, kind, &error.to_string())?;
+        }
     }
-    resolve_via_gallery_dl(&id, cookies_file)
+    result
+}
+
+fn resolve_with_session(id: &str, cookies_file: Option<&Path>) -> Result<String> {
+    match resolve_via_ig_api(id, cookies_file) {
+        Ok(username) => return Ok(username),
+        Err(error)
+            if crate::application::scraper::classify_failure(&error.to_string()).stops_run()
+                || error.to_string().contains("401 Unauthorized")
+                || error.to_string().contains("site restriction") =>
+        {
+            return Err(error);
+        }
+        Err(_) => {}
+    }
+    resolve_via_gallery_dl(id, cookies_file)
 }
 
 // Only this owner may remove a captured profile. User-supplied paths never
 // enter this type, regardless of their name or location.
-struct CapturedCookies {
-    path: PathBuf,
+pub(super) struct CapturedCookies {
+    pub(super) path: PathBuf,
     _unique: tempfile::TempDir,
 }
 
@@ -68,7 +92,7 @@ impl Drop for CapturedCookies {
     }
 }
 
-fn capture_browser(browser: &str) -> Result<CapturedCookies> {
+pub(super) fn capture_browser(browser: &str, site: &str) -> Result<CapturedCookies> {
     anyhow::ensure!(
         !browser.contains(':'),
         "automatic capture of explicit browser profiles is unavailable; use a cookies file instead"
@@ -94,7 +118,7 @@ fn capture_browser(browser: &str) -> Result<CapturedCookies> {
         path,
         _unique: unique,
     };
-    let sites = ["instagram".to_string()];
+    let sites = [site.to_string()];
     let result = if channel.id == "firefox" {
         crate::config::cookies::capture_firefox(&sites, &name)
     } else {
@@ -136,7 +160,10 @@ fn resolve_via_ig_api(id: &str, cookies_file: Option<&Path>) -> Result<String> {
         format!("https://www.instagram.com/api/v1/users/{id}/info/"),
     ] {
         let mut cmd = std::process::Command::new("curl");
-        cmd.arg("-sL")
+        cmd.arg("-q")
+            .arg("-s")
+            .arg("-w")
+            .arg("\nRetry-After: %header{retry-after}\n%{http_code}")
             .arg("--max-time")
             .arg("12")
             .arg("-H")
@@ -163,8 +190,46 @@ fn resolve_via_ig_api(id: &str, cookies_file: Option<&Path>) -> Result<String> {
         if !out.status.success() {
             continue;
         }
-        let text = String::from_utf8_lossy(&out.stdout);
-        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
+        let response = String::from_utf8_lossy(&out.stdout);
+        // `curl` normally exits 0 on HTTP 429/403; preserve the HTTP status
+        // instead of trying the second API host and then gallery-dl.
+        let (text, status) = match response.rsplit_once('\n') {
+            Some((body, status))
+                if status.len() == 3 && status.bytes().all(|b| b.is_ascii_digit()) =>
+            {
+                (body, Some(status))
+            }
+            _ => (response.as_ref(), None),
+        };
+        let (text, retry) = text.rsplit_once("\nRetry-After: ").unwrap_or((text, ""));
+        let hint = if retry.is_empty() {
+            String::new()
+        } else {
+            format!("; Retry-After: {retry}")
+        };
+        match status {
+            Some("429") => {
+                anyhow::bail!("HTTP Error 429: Too Many Requests resolving Instagram ID{hint}")
+            }
+            Some("403") => anyhow::bail!("403 Forbidden resolving Instagram ID{hint}"),
+            Some("401") => anyhow::bail!("401 Unauthorized resolving Instagram ID{hint}"),
+            Some("503") if !hint.is_empty() => anyhow::bail!("HTTP Error 503{hint}"),
+            _ => {}
+        }
+        let kind = crate::application::scraper::classify_failure(text);
+        if kind.stops_run() {
+            use crate::application::scraper::FailureKind;
+            let marker = match kind {
+                FailureKind::RateLimited => "HTTP Error 429",
+                FailureKind::Unauthorized => "login_required",
+                FailureKind::AccessDenied => "403 Forbidden",
+                FailureKind::ChallengeRequired => "challenge_required",
+                FailureKind::AccountRestricted => "checkpoint_required",
+                _ => unreachable!("only restricted errors reach this branch"),
+            };
+            anyhow::bail!("{marker}: site restriction while resolving Instagram ID");
+        }
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(text) {
             if let Some(u) = v
                 .get("user")
                 .and_then(|u| u.get("username"))
@@ -199,15 +264,24 @@ fn resolve_via_gallery_dl(id: &str, cookies_file: Option<&Path>) -> Result<Strin
     let exe = crate::application::backend::gallery_dl_executable()
         .context("gallery-dl not available for resolver")?;
     let url = format!("https://www.instagram.com/{id}/");
-    let mut args: Vec<std::ffi::OsString> = Vec::new();
-    args.push(std::ffi::OsString::from("-K"));
+    let mut args: Vec<std::ffi::OsString> = vec![
+        "--config-ignore".into(),
+        "--retries".into(),
+        "0".into(),
+        "-K".into(),
+    ];
     if let Some(f) = cookies_file {
         args.push(std::ffi::OsString::from("--cookies"));
         args.push(f.as_os_str().to_owned());
     }
     args.push(std::ffi::OsString::from(url));
+    let exe = crate::providers::gallery_dl::guarded_command(exe, &mut args, false)?;
     let out = crate::process::Executor::run_capturing(&exe.to_string_lossy(), &args)
         .context("gallery-dl -K failed")?;
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    if crate::application::scraper::classify_failure(&stderr).stops_run() {
+        anyhow::bail!("site restriction resolving Instagram ID: {stderr}");
+    }
     let stdout = String::from_utf8_lossy(&out.stdout);
     let mut lines = stdout.lines();
     while let Some(line) = lines.next() {

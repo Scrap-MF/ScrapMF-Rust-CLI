@@ -136,8 +136,14 @@ pub fn resolve(req: &ScrapeRequest, url: &str) -> anyhow::Result<String> {
         .build_args(&scratch_req)
         .context("could not build gallery-dl arguments")?;
     args.push(std::ffi::OsString::from("--write-info-json"));
+    let exe =
+        crate::providers::gallery_dl::guarded_command(exe, &mut args, req.require_http_guard)?;
     let output = crate::process::Executor::run_capturing(&exe.to_string_lossy(), &args)
         .with_context(|| format!("gallery-dl could not resolve {url}"))?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if crate::application::scraper::classify_failure(&stderr).stops_run() {
+        anyhow::bail!("site restriction reported while resolving {url}: {stderr}");
+    }
     if !output.status.success() {
         // The run can fail *and* still have written the dump — a 429 partway
         // through does exactly that. Prefer the file when it is there.

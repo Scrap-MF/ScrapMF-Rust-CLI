@@ -40,7 +40,9 @@ pub(super) fn prompt_scrape_direct_urls() {
             break (urls, errors);
         };
 
-        let cfg = config::load().unwrap_or_default();
+        let Some(cfg) = super::load_scrape_config() else {
+            return;
+        };
 
         loop {
             // Rebuilt every pass: `preview_and_execute` consumes the batch, so a
@@ -59,6 +61,15 @@ pub(super) fn prompt_scrape_direct_urls() {
             };
             if let Some(ref file) = pick.file {
                 apply_cookie_file_to_site(&mut jobs, file, &job_sites);
+            } else if let Err(error) = resolve_defaults(&mut jobs, &cfg) {
+                crate::cli::interactive::menu::notice(
+                    &crate::i18n::t("download_content_urls"),
+                    &[error.to_string()],
+                );
+                if pick.asked {
+                    continue;
+                }
+                continue 'urls;
             }
 
             match preview_and_execute(jobs, &cfg) {
@@ -76,7 +87,25 @@ pub(super) fn prompt_scrape_direct_urls() {
     }
 }
 
-/// One job per pasted URL, auto-matched against sites/*.toml.
+/// Resolve defaults only after the override prompt. Unmatched URLs must
+/// not receive the global browser session automatically.
+fn resolve_defaults(jobs: &mut [ScrapeJob], cfg: &config::Config) -> anyhow::Result<()> {
+    for (req, ..) in jobs {
+        let Some(site) = req.preset.as_ref().and_then(|key| cfg.sites.get(key)) else {
+            continue;
+        };
+        (req.cookies_file, req.cookies_from_browser) = config::cookies::resolve_session(
+            None,
+            None,
+            None,
+            cfg.general.cookies_from_browser.clone(),
+            Some(site),
+        )?;
+    }
+    Ok(())
+}
+
+/// One job per pasted URL, auto-matched before the session is chosen.
 pub(super) fn direct_url_jobs(urls: &[String], cfg: &config::Config) -> Vec<ScrapeJob> {
     let mut jobs = Vec::new();
     for url in urls {
@@ -100,8 +129,6 @@ pub(super) fn direct_url_jobs(urls: &[String], cfg: &config::Config) -> Vec<Scra
                 output,
                 preset: Some(site_key.clone()),
                 extra_args: site.extra_args.clone(),
-                cookies_from_browser: site.cookies_from_browser.clone(),
-                cookies_file: site.cookies.clone(),
                 archive: site.archive.clone(),
                 rate_limit: site.rate_limit.clone(),
                 extractor_options: site.extractor.clone(),
@@ -150,4 +177,38 @@ pub(super) fn direct_url_jobs(urls: &[String], cfg: &config::Config) -> Vec<Scra
         }
     }
     jobs
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_matched_hosts_inherit_the_browser_and_missing_profiles_stop_the_batch() {
+        let mut cfg = config::Config::default();
+        cfg.general.cookies_from_browser = Some("firefox".into());
+        let mut site = config::Site {
+            pattern: Some("instagram.com".into()),
+            ..Default::default()
+        };
+        cfg.sites.insert("instagram".into(), site.clone());
+        let urls = [
+            "https://www.instagram.com/demo/".into(),
+            "https://example.org/?next=instagram.com".into(),
+            "https://notinstagram.com/demo/".into(),
+        ];
+        let mut jobs = direct_url_jobs(&urls, &cfg);
+        assert!(resolve_defaults(&mut jobs, &cfg).is_ok());
+        assert_eq!(jobs[0].0.cookies_from_browser.as_deref(), Some("firefox"));
+        assert!(
+            jobs[1..]
+                .iter()
+                .all(|(req, ..)| req.cookies_from_browser.is_none() && req.cookies_file.is_none())
+        );
+        site.cookie_profile = Some("missing-synthetic-8aff043a".into());
+        cfg.sites.insert("instagram".into(), site);
+        let mut jobs = direct_url_jobs(&urls, &cfg);
+        assert!(resolve_defaults(&mut jobs, &cfg).is_err());
+        assert!(jobs[0].0.cookies_from_browser.is_none());
+    }
 }

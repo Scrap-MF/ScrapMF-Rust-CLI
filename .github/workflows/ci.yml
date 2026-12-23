@@ -17,6 +17,16 @@ concurrency:
   cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 jobs:
+  windows-session-queue:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Test session contention on native Windows
+        run: cargo test --locked --lib application::scraper::guard::tests::queue
+
   ci:
     runs-on: ubuntu-latest
     timeout-minutes: 30

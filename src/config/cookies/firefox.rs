@@ -1,23 +1,48 @@
 //! Native Firefox reader. Browser discovery and profile storage remain shared.
 use super::StoredCookie;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 /// Make a consistent SQLite snapshot. The online backup API includes committed
 /// WAL pages and avoids racing separate copies of the database and WAL files.
-pub(super) fn snapshot_database(source: &Path, destination: &Path) -> Result<(), String> {
+pub(super) fn snapshot_database(
+    source: &Path,
+    destination: &Path,
+    abort: &AtomicBool,
+    timeout: Duration,
+) -> Result<(), String> {
+    let start = Instant::now();
     let source = rusqlite::Connection::open_with_flags(
         source,
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
     .map_err(|error| format!("cannot open Firefox cookie database: {error}"))?;
     source
-        .busy_timeout(std::time::Duration::from_secs(2))
+        .busy_timeout(Duration::ZERO)
         .map_err(|error| format!("cannot configure Firefox cookie database: {error}"))?;
     let mut destination = rusqlite::Connection::open(destination)
         .map_err(|error| format!("cannot create Firefox cookie snapshot: {error}"))?;
-    rusqlite::backup::Backup::new(&source, &mut destination)
-        .and_then(|backup| backup.run_to_completion(64, std::time::Duration::from_millis(25), None))
-        .map_err(|error| format!("cannot snapshot Firefox cookie database: {error}"))
+    let backup_error = |error| format!("cannot snapshot Firefox cookie database: {error}");
+    let backup = rusqlite::backup::Backup::new(&source, &mut destination).map_err(backup_error)?;
+    loop {
+        if abort.load(Ordering::Relaxed) {
+            return Err("Firefox cookie snapshot cancelled".into());
+        }
+        let remaining = timeout.saturating_sub(start.elapsed());
+        if remaining.is_zero() {
+            return Err("timed out taking Firefox cookie snapshot".into());
+        }
+        use rusqlite::backup::StepResult;
+        match backup.step(64).map_err(backup_error)? {
+            StepResult::Done => return Ok(()),
+            StepResult::More => continue,
+            StepResult::Busy | StepResult::Locked => {
+                std::thread::sleep(remaining.min(Duration::from_millis(25)));
+            }
+            _ => return Err("unexpected Firefox cookie snapshot state".into()),
+        }
+    }
 }
 
 pub(super) fn read_cookies(database: &Path, domains: &[&str]) -> Result<Vec<StoredCookie>, String> {
@@ -88,6 +113,30 @@ mod tests {
     }
 
     #[test]
+    fn exclusive_writer_cannot_hold_a_snapshot_past_timeout_or_cancellation() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let database = root.path().join("locked.sqlite");
+        let snapshot = root.path().join("snapshot.sqlite");
+        let writer = rusqlite::Connection::open(&database).expect("database");
+        writer
+            .execute_batch("CREATE TABLE fixture(n); BEGIN EXCLUSIVE;")
+            .expect("lock");
+
+        let abort = AtomicBool::new(false);
+        let result = snapshot_database(&database, &snapshot, &abort, Duration::from_millis(100));
+        assert!(result.is_err_and(|error| error.contains("timed out")));
+
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(Duration::from_millis(50));
+                abort.store(true, Ordering::Relaxed);
+            });
+            let result = snapshot_database(&database, &snapshot, &abort, Duration::from_secs(3));
+            assert!(result.is_err_and(|error| error.contains("cancelled")));
+        });
+    }
+
+    #[test]
     fn snapshot_includes_committed_wal_pages() {
         let root = tempfile::tempdir().expect("tempdir");
         let database = root.path().join("cookies.sqlite");
@@ -108,7 +157,13 @@ mod tests {
                 (".instagram.com", "sessionid", "from-wal"),
             )
             .expect("WAL insert");
-        snapshot_database(&database, &snapshot).expect("snapshot");
+        snapshot_database(
+            &database,
+            &snapshot,
+            &AtomicBool::new(false),
+            Duration::from_secs(2),
+        )
+        .expect("snapshot");
         let cookies = read_cookies(&snapshot, &["instagram.com"]).expect("read snapshot");
         assert_eq!(cookies.len(), 1);
         assert_eq!(cookies[0].value, "from-wal");

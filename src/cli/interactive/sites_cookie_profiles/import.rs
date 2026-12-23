@@ -2,7 +2,7 @@ use std::path::Path;
 
 use inquire::Text;
 
-use super::super::super::{ask_nonempty, clear_screen, edit_with_editor, select_menu};
+use super::super::super::{ask_nonempty, edit_with_editor, select_menu};
 use super::super::{notice, notice_in};
 
 pub(super) fn import_profile_submenu() {
@@ -11,7 +11,6 @@ pub(super) fn import_profile_submenu() {
 
 pub(super) fn import_profile_submenu_prefilled(default_name: &str) {
     loop {
-        clear_screen();
         let choices: Vec<String> = vec![
             "Import from file — select cookies.txt".into(),
             "Import from paste — open $EDITOR".into(),

@@ -77,10 +77,7 @@ pub(super) fn chromium_candidate_passwords(
             if let Some(addr) = crate::config::cookies::keyring::resolve_dbus_address() {
                 cmd.env("DBUS_SESSION_BUS_ADDRESS", addr);
             }
-            let Ok(output) = crate::process::Executor::capture_with_policy(
-                &mut cmd,
-                crate::process::ProcessLimits::probe(),
-            ) else {
+            let Ok(output) = crate::process::Executor::probe_keyring(&mut cmd) else {
                 break;
             };
             if !output.status.success() {
@@ -113,10 +110,8 @@ pub(super) fn chromium_candidate_passwords(
     {
         let mut cmd = std::process::Command::new("security");
         cmd.args(["find-generic-password", "-s", kwallet_key, "-w"]);
-        if let Ok(output) = crate::process::Executor::capture_with_policy(
-            &mut cmd,
-            crate::process::ProcessLimits::probe(),
-        ) && output.status.success()
+        if let Ok(output) = crate::process::Executor::probe_keyring(&mut cmd)
+            && output.status.success()
         {
             let secret = String::from_utf8_lossy(&output.stdout).trim().to_string();
             if !secret.is_empty() && !out.contains(&secret) {

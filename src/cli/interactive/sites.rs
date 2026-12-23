@@ -4,7 +4,7 @@ pub(super) fn manage_profiles() {
     cookie_profiles::manage_profiles();
 }
 
-use super::{clear_screen, edit_with_editor, select_menu};
+use super::{edit_with_editor, select_menu};
 use std::path::Path;
 
 use inquire::Text;
@@ -109,32 +109,14 @@ pub(super) fn configuration_submenu() {
 
         let choice = match outcome {
             Outcome::Picked(i) => i,
-            _ => {
-                clear_screen();
-                return;
-            }
+            _ => return,
         };
         match choice {
-            0 => {
-                cookie_profiles::cookie_profiles_menu();
-                clear_screen();
-            }
-            1 => {
-                manage_sites();
-                clear_screen();
-            }
-            2 => {
-                manage_profiles();
-                clear_screen();
-            }
-            3 => {
-                general_settings_menu();
-                clear_screen();
-            }
-            _ => {
-                clear_screen();
-                return;
-            }
+            0 => cookie_profiles::cookie_profiles_menu(),
+            1 => manage_sites(),
+            2 => manage_profiles(),
+            3 => general_settings_menu(),
+            _ => return,
         }
     }
 }
@@ -464,7 +446,6 @@ fn general_settings_menu() {
 pub(super) fn site_submenu(name: &str, dir: &Path) {
     let path = dir.join(format!("{name}.toml"));
     loop {
-        clear_screen();
         let options: Vec<String> = vec![
             "Edit".to_string(),
             "Delete site".to_string(),
@@ -512,7 +493,6 @@ pub(super) fn manage_sites() {
     };
     let _ = std::fs::create_dir_all(&dir);
     loop {
-        clear_screen();
         let mut entries: Vec<String> = Vec::new();
         if let Ok(rd) = std::fs::read_dir(&dir) {
             for e in rd.flatten() {

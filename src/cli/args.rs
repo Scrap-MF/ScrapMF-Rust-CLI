@@ -87,6 +87,18 @@ pub enum Commands {
         command: Option<ProfileCommands>,
     },
 
+    /// Inspect or manually resume sessions paused after site restrictions
+    Safety {
+        #[command(subcommand)]
+        command: SafetyCommands,
+    },
+
+    /// Schedule and manage recurring downloads
+    Watch {
+        #[command(subcommand)]
+        command: WatchCommands,
+    },
+
     /// Manage plugins (threads, tiktok, termux-scan)
     Plugins {
         #[command(subcommand)]
@@ -114,6 +126,92 @@ pub enum SiteCommands {
 pub enum ProfileCommands {
     /// List stored cookie profiles
     List,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum WatchCommands {
+    /// Register task:NAME, profile:NAME or custom:NAME
+    Add {
+        name: String,
+        source: String,
+        /// Seconds from completion to next start
+        #[arg(long, default_value_t = 3600, value_parser = clap::value_parser!(u32).range(60..))]
+        every: u32,
+        /// Profile content labels, comma separated (default: All)
+        #[arg(long, value_delimiter = ',')]
+        kinds: Vec<String>,
+        /// Desktop notification on completion
+        #[arg(long)]
+        notify: bool,
+    },
+    List,
+    Pause {
+        name: String,
+    },
+    Resume {
+        name: String,
+    },
+    Remove {
+        name: String,
+    },
+    History {
+        name: Option<String>,
+        /// Show earlier records from removed monitors or pre-ID databases
+        #[arg(long)]
+        archived: bool,
+    },
+    /// Run the scheduler in the foreground
+    Run {
+        /// Process only monitors currently due, then exit
+        #[arg(long)]
+        once: bool,
+    },
+    /// Print a systemd user service for this executable
+    Unit,
+    /// Manage scrapmf-watch.service in the current user's systemd
+    Service {
+        action: WatchService,
+    },
+    /// Update a monitor without losing its history or paused state
+    Edit {
+        name: String,
+        #[arg(long)]
+        source: Option<String>,
+        #[arg(long, value_parser = clap::value_parser!(u32).range(60..))]
+        every: Option<u32>,
+        #[arg(long, value_delimiter = ',')]
+        kinds: Option<Vec<String>>,
+        #[arg(long, action=clap::ArgAction::Set)]
+        notify: Option<bool>,
+    },
+    /// Delete completed history older than this many days
+    Prune {
+        #[arg(long, value_parser=clap::value_parser!(u32).range(1..))]
+        days: u32,
+    },
+}
+
+#[derive(clap::ValueEnum, Clone, Copy, Debug)]
+pub enum WatchService {
+    Install,
+    Enable,
+    Disable,
+    Start,
+    Stop,
+    Restart,
+    Status,
+    Uninstall,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum SafetyCommands {
+    /// List paused sessions without exposing cookies or browser paths
+    List,
+    /// Resume a session after resolving the restriction on the site
+    Resume {
+        /// Session ID shown by `scrapmf safety list`
+        id: String,
+    },
 }
 
 #[derive(Subcommand, Debug)]

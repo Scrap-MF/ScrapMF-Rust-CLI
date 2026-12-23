@@ -132,6 +132,12 @@ fn run(cli: Cli) -> Result<()> {
             ensure_app_config();
             commands::profiles::run(command).context("profiles command failed")?;
         }
+        Some(Commands::Watch { command }) => {
+            commands::watch::run(command).context("watch command failed")?;
+        }
+        Some(Commands::Safety { command }) => {
+            commands::safety::run(command).context("safety command failed")?;
+        }
         Some(Commands::Plugins { command }) => {
             ensure_app_config();
             commands::plugins::run(command).context("plugins command failed")?;

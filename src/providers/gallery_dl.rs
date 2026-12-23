@@ -3,6 +3,69 @@ use std::path::PathBuf;
 
 use super::{Provider, ScrapeRequest};
 
+/// Recognize Python console scripts, not arbitrary scripts with Python shebangs.
+/// Keep the interpreter path intact: resolving its symlink loses the venv.
+fn gallery_python(binary: &std::path::Path) -> Option<PathBuf> {
+    use std::io::Read;
+    if crate::application::backend::managed_venv_binary().as_deref() == Some(binary) {
+        return Some(binary.with_file_name(if cfg!(windows) {
+            "python.exe"
+        } else {
+            "python"
+        }));
+    }
+    let mut script = String::new();
+    std::fs::File::open(binary)
+        .ok()?
+        .take(4096)
+        .read_to_string(&mut script)
+        .ok()?;
+    if !script
+        .lines()
+        .any(|line| line.trim() == "from gallery_dl import main")
+    {
+        return None;
+    }
+    let python = std::path::Path::new(script.lines().next()?.strip_prefix("#!")?.trim());
+    let suffix = python.file_name()?.to_str()?.strip_prefix("python")?;
+    (python.is_absolute()
+        && python.is_file()
+        && suffix.bytes().all(|c| c.is_ascii_digit() || c == b'.'))
+    .then(|| python.to_owned())
+}
+
+pub(crate) fn guarded_command(
+    binary: PathBuf,
+    args: &mut Vec<OsString>,
+    required: bool,
+) -> anyhow::Result<PathBuf> {
+    let mut prefix = Vec::<OsString>::new();
+    let program = if let Some(python) = gallery_python(&binary) {
+        prefix.extend([
+            "-I".into(),
+            "-c".into(),
+            include_str!("guarded_gallery.py").into(),
+        ]);
+        python
+    } else {
+        anyhow::ensure!(
+            !required,
+            "Watch requires guarded gallery-dl; use the managed Python installation"
+        );
+        binary
+    };
+    for option in [
+        "extractor.twitter.ratelimit=abort",
+        "extractor.twitter.retries-api=0",
+        "extractor.twitter.locked=abort",
+        "extractor.facebook.fallback-retries=0",
+    ] {
+        prefix.extend(["-o".into(), option.into()]);
+    }
+    args.splice(0..0, prefix);
+    Ok(program)
+}
+
 /// Escape a string for embedding inside a gallery-dl `-o key=[...]` JSON value.
 ///
 /// Double quotes and ASCII control characters are escaped (a literal newline
@@ -55,6 +118,43 @@ fn toml_value_to_json(v: &toml::Value) -> String {
     }
 }
 
+/// Site options must not smuggle a second session around the safety guard.
+fn credential_option(key: &str, value: &str) -> bool {
+    let last = key
+        .split(['.', ':'])
+        .next_back()
+        .unwrap_or(key)
+        .to_ascii_lowercase()
+        .replace('_', "-");
+    matches!(
+        last.as_str(),
+        "cookies"
+            | "retries"
+            | "retries-api"
+            | "fallback-retries"
+            | "ratelimit"
+            | "locked"
+            | "cookie"
+            | "cookies-file"
+            | "cookies-from-browser"
+            | "password"
+            | "authorization"
+            | "api-key"
+    ) || (last == "headers"
+        && (value.to_ascii_lowercase().contains("cookie")
+            || value.to_ascii_lowercase().contains("authorization")))
+}
+
+fn credential_in_value(key: &str, value: &toml::Value) -> bool {
+    credential_option(key, &value.to_string())
+        || match value {
+            toml::Value::Table(table) => table
+                .iter()
+                .any(|(nested_key, nested)| credential_in_value(nested_key, nested)),
+            _ => false,
+        }
+}
+
 pub struct GalleryDl;
 
 impl GalleryDl {
@@ -85,6 +185,10 @@ impl Provider for GalleryDl {
 
     fn build_args(&self, req: &ScrapeRequest) -> anyhow::Result<Vec<OsString>> {
         let mut args = Vec::with_capacity(32 + req.extractor_options.len() * 2);
+        // A user's gallery-dl config may silently select different cookies,
+        // proxies or retry policies than the session ScrapMF locked. Only use
+        // the explicitly managed arguments below.
+        args.push(OsString::from("--config-ignore"));
         // Cookies handling (anti-bot) — file and browser
         if let Some(ref file) = req.cookies_file {
             args.push(OsString::from("--cookies"));
@@ -188,6 +292,10 @@ impl Provider for GalleryDl {
         // gallery-dl expects extractor.<category>.<subcategory>.<key>, e.g. extractor.instagram.highlights.directory
         // _cfgpath = ("extractor", category, subcategory) per extractor/common.py
         for (k, v) in &req.extractor_options {
+            anyhow::ensure!(
+                !credential_in_value(k, v),
+                "extractor option {k} would bypass session or retry controls"
+            );
             // k is like "instagram:highlights" or "instagram" — split on ':' to get nested path
             let prefixed_k = if k.contains(':') {
                 let dotted = k.replace(':', ".");
@@ -245,9 +353,19 @@ impl Provider for GalleryDl {
         // Extra -o overrides from scrapmf's own logic (e.g. twitter two-pass
         // photos/videos split). Emitted after site options so they win.
         for (k, v) in &req.extra_extractor_opts {
+            anyhow::ensure!(
+                !credential_option(k, v),
+                "extractor option {k} would bypass the selected session"
+            );
             args.push(OsString::from("-o"));
             args.push(OsString::from(format!("{k}={v}")));
         }
+        // gallery-dl otherwise retries failed HTTP requests four times by
+        // default. Keep this last so site/account --retries cannot silently
+        // re-enable requests after a 429, 401 or 403. The caller decides when
+        // to run another job; the provider must not do it on its own.
+        args.push(OsString::from("--retries"));
+        args.push(OsString::from("0"));
         args.push(OsString::from(&req.url));
         Ok(args)
     }
@@ -348,6 +466,7 @@ mod tests {
     }
     fn req(url: &str) -> ScrapeRequest {
         ScrapeRequest {
+            require_http_guard: false,
             url: url.to_string(),
             output: None,
             preset: None,
@@ -372,11 +491,33 @@ mod tests {
         let g = GalleryDl;
         let r = req("https://example.com");
         let args = g.build_args(&r).expect("build");
+        assert_eq!(args.first().expect("config flag"), "--config-ignore");
         assert_eq!(
             args.last().unwrap().to_string_lossy(),
             "https://example.com"
         );
         assert!(!args.iter().any(|a| a == "--destination"));
+    }
+
+    #[test]
+    fn custom_extractor_credentials_cannot_bypass_the_guard() {
+        let mut r = req("https://www.instagram.com/person/");
+        let config: toml::Value = toml::from_str(
+            r#"[instagram]
+            [instagram.request]
+            cookies = "/elsewhere/cookies.txt"
+            "#,
+        )
+        .expect("custom options");
+        r.extractor_options
+            .insert("instagram".into(), config["instagram"].clone());
+        assert!(GalleryDl.build_args(&r).is_err());
+        r.extractor_options.clear();
+        r.extra_extractor_opts = vec![(
+            "extractor.instagram.cookies-from-browser".into(),
+            "firefox".into(),
+        )];
+        assert!(GalleryDl.build_args(&r).is_err());
     }
 
     #[test]
@@ -401,6 +542,18 @@ mod tests {
         assert!(args.iter().any(|a| a == "--cookies-from-browser"));
         assert!(args.iter().any(|a| a == "firefox"));
         assert!(args.iter().any(|a| a == "--sleep"));
+    }
+
+    #[test]
+    fn retries_are_disabled_even_if_a_site_requests_them() {
+        let mut r = req("https://www.instagram.com/person/");
+        r.extra_args = vec!["--retries".into(), "9".into()];
+        let args = GalleryDl.build_args(&r).expect("build");
+        let args: Vec<_> = args.iter().map(|s| s.to_string_lossy()).collect();
+        assert_eq!(
+            &args[args.len() - 3..],
+            &["--retries", "0", "https://www.instagram.com/person/"]
+        );
     }
 
     #[test]

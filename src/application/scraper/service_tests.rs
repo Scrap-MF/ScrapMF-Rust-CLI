@@ -179,6 +179,7 @@ fn instagram_posts_pass_rejects_subpages_and_other_sites() {
 
 fn base_req() -> ScrapeRequest {
     ScrapeRequest {
+        require_http_guard: false,
         no_archive: false,
         profile_pic_only: false,
         url: String::new(),
@@ -296,11 +297,15 @@ fn validate_extra_args_allows_valid() {
     assert!(validate_extra_args(&["--proxy".to_string(), "http://a.com".to_string()]).is_ok());
     assert!(validate_extra_args(&["--sleep".to_string(), "1".to_string()]).is_ok());
     assert!(validate_extra_args(&["--cookies".to_string()]).is_err());
-    // Download robustness flags (large videos, flaky CDNs)
-    assert!(
-        validate_extra_args(&["--retries".to_string(), "10".to_string()]).is_ok(),
-        "--retries must be allowed"
-    );
+    // Existing TikTok configurations include --retries. gallery-dl overrides
+    // it to zero; the plugin already drops it.
+    assert!(validate_extra_args(&["--retries".into(), "10".into()]).is_ok());
+    for flag in ["--cookies", "--cookies-from-browser"] {
+        assert!(
+            validate_extra_args(&[flag.to_string(), "10".to_string()]).is_err(),
+            "{flag} would bypass the safety guard"
+        );
+    }
     assert!(
         validate_extra_args(&["--http-timeout".to_string(), "120".to_string()]).is_ok(),
         "--http-timeout must be allowed"
@@ -411,7 +416,7 @@ fn a_throttled_private_warning_is_not_classified_as_auth() {
 'https://www.instagram.com/api/v1/feed/user/45710848586/'";
     assert_eq!(
         crate::application::scraper::diagnostics::classify_failure(msg),
-        super::FailureKind::RateLimited,
+        FailureKind::RateLimited,
         "a 429 must win over the private-account wording it drags along"
     );
 }
@@ -424,23 +429,27 @@ fn private_warning_alone_stays_auth_required() {
     let msg = "[instagram][warning] someone's posts are private";
     assert_eq!(
         crate::application::scraper::diagnostics::classify_failure(msg),
-        super::FailureKind::AuthRequired
+        FailureKind::AuthRequired
     );
     assert!(crate::application::scraper::diagnostics::is_private_warning(msg));
 }
 
 #[test]
-fn rate_limit_backoff_grows_and_is_bounded() {
-    let waits: Vec<u64> = (0..5).map(super::rate_limit_backoff_secs).collect();
-    assert_eq!(waits, vec![60, 120, 240, 480, 900]);
-    assert!(
-        waits.windows(2).all(|w| w[0] < w[1]),
-        "backoff must increase: {waits:?}"
-    );
-    assert!(
-        waits.iter().all(|w| *w <= 15 * 60),
-        "no single wait may exceed the cap: {waits:?}"
-    );
+fn access_restrictions_stop_the_run_without_retries() {
+    for (msg, expected) in [
+        ("403 Forbidden", FailureKind::AccessDenied),
+        ("HTTP Error 403", FailureKind::AccessDenied),
+        ("401 Unauthorized", FailureKind::Unauthorized),
+        ("login_required", FailureKind::Unauthorized),
+        ("challenge_required", FailureKind::ChallengeRequired),
+        ("checkpoint_required", FailureKind::AccountRestricted),
+        ("feedback_required", FailureKind::AccountRestricted),
+    ] {
+        assert_eq!(classify_failure(msg), expected);
+        assert!(expected.stops_run());
+    }
+    assert!(FailureKind::RateLimited.stops_run());
+    assert!(!FailureKind::AuthRequired.stops_run());
 }
 
 /// A request that already carries an explicit cookie file must not be
@@ -572,11 +581,11 @@ fn failure_classification() {
     );
     assert_eq!(
         classify_failure("HTTP Error 401 Unauthorized"),
-        FailureKind::AuthRequired
+        FailureKind::Unauthorized
     );
     assert_eq!(
         classify_failure("403 Forbidden for url https://x.com/i/1"),
-        FailureKind::AuthRequired
+        FailureKind::AccessDenied
     );
     assert_eq!(
         classify_failure("login required to view this profile"),

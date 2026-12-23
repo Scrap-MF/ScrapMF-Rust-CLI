@@ -45,6 +45,9 @@ pub enum ScrapmfError {
     #[error("{}", crate::i18n::t("error_aborted"))]
     Aborted,
 
+    #[error("site restriction reported by backend")]
+    SiteRestricted,
+
     #[error("process '{name}' exceeded its time limit ({timeout_ms} ms)")]
     ProcessTimeout { name: String, timeout_ms: u128 },
 

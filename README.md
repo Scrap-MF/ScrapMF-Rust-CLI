@@ -176,6 +176,153 @@ scrapmf scrape "https://www.instagram.com/sbtn_mf/" --output ~/pictures/sbtn_mf
 | `--no-archive` | Ignore the "already downloaded" memory for this run |
 | `--profile-pic-only` | Threads: just the profile picture |
 
+If a site reports a rate limit, access denial, or account verification
+requirement, ScrapMF stops that run and pauses the affected site/session across
+CLI runs, tasks, and profiles. It does not automatically retry or switch
+backends. Check the account directly and resolve any restriction before using
+`scrapmf safety list` and `scrapmf safety resume <ID>` to resume it.
+`safety list` shows a session identifier, site, reason, and timestamp, never
+cookie values. `--dry-run` also contacts sites and respects these pauses.
+When a provider reports `Retry-After`, ScrapMF refuses early manual resume.
+After that deadline, the pause still requires explicit review and resume.
+
+**TikTok and Threads require a plugin that supports `--stop-on-restriction`**
+(including for `--dry-run`). ScrapMF checks this before contacting a site and
+passes the flag on every invocation. Older installations are refused rather
+than silently retrying 429/403 inside the plugin; no alternate backend is
+tried automatically.
+Threads 1.5.0 can populate a missing template cache with a signed-in session
+and Playwright Chromium. Discovery serializes requests, stops on restrictions
+and leaves the media query to the API client. DOM fallback stays disabled.
+TikTok 1.7.0 runs posts and downloads sequentially in this mode.
+For `gallery-dl`, ScrapMF ignores gallery-dl's implicit user configuration;
+use ScrapMF site settings for explicitly selected sessions and extractor options.
+The managed Python environment and recognized external Python entry points
+check HTTP status and login/challenge redirects before gallery-dl's extractor
+loops. Watch refuses opaque executables, including standalone binaries.
+Manual runs with those binaries rely on options and reported errors.
+Twitter rate-limit waits, Twitter API retries
+and Facebook fallback retries are explicitly disabled.
+
+Tasks and interactive batches queue in arrival order per site and session
+source. A direct `scrapmf scrape` reports a busy session immediately. Both
+respect `[general] session_interval_seconds = 2` (default) between jobs,
+including ID lookups and dry runs. Set it to `0` to disable only this delay.
+SQLite records completion separately from Archive. After an interrupted job,
+the next owner waits a full interval. Cancelled or abandoned waiters are
+removed, and a queued job checks for a pause before contacting the site.
+Copies of Netscape exports with a matching supported session token also
+share locks and pauses. ScrapMF browser exports with origin metadata share
+the corresponding browser lock. Stable account cookies (such as `ds_user_id`,
+`c_user` and `twid`) can also link different login tokens in exports.
+For registered sites, a supported default browser is captured locally once
+per job. The session guard and provider use the same private snapshot.
+If capture fails, the job stops. For an explicit browser profile, use a
+Netscape export with Watch. Sessions without matching identifiers cannot
+always be linked. Only hashed identifiers are stored in the safety database.
+
+#### Watch: recurring downloads
+
+```sh
+scrapmf watch add daily task:backup --every 86400
+scrapmf watch add clips profile:friends --kinds Videos --every 7200 --notify
+scrapmf watch list
+scrapmf watch run --once
+scrapmf watch history daily
+scrapmf watch history daily --archived
+scrapmf watch edit daily --every 43200 --notify true
+scrapmf watch prune --days 30
+scrapmf watch pause daily
+scrapmf watch resume daily
+scrapmf watch remove daily
+```
+
+Names accept up to 64 letters, digits, spaces, `_` and `-`. A new monitor is due immediately.
+`run --once` executes due monitors once; `run` stays in the foreground.
+Each monitor waits its own interval after completion (seconds, minimum 60,
+default 3600). Missed cycles are not replayed. A single scheduler runs per
+config directory. Pausing a monitor requests cancellation; resuming it
+does not clear a session restriction. The Watch menu also manages monitors
+and paused sessions. `--notify` uses `notify-send` when available.
+
+In the TUI, choose **Watch → Add monitor** and enter a unique name (up to
+64 characters, including spaces). Choose **Reuse task**, **Reuse profile**
+or **Custom**. For Custom, select a site, username, content and cookie session for each
+account. Add or edit accounts before continuing. Choose a preset or enter
+days, hours and minutes, then choose desktop alerts (off, new files, errors,
+both, or every cycle). Review and save to create `watch/NAME.toml` and the
+schedule together. You can also pick an existing custom source. To change
+accounts, select the monitor and **Edit accounts and content**. The source
+must be idle and not shared with another monitor. Esc steps back;
+Ctrl+C discards the draft. CLI `--every` still accepts seconds.
+
+By default Watch runs up to four monitors concurrently, including workers
+waiting for a session. Set `[general] watch_max_concurrent = 2` in
+`config.toml` (range 1–32) and restart the scheduler to change the limit.
+`run --once` drains all initially due monitors in bounded batches.
+
+Stop older Watch services before upgrading. The first Watch database command
+upgrades `watch.sqlite` in a transaction. Each monitor gets a permanent ID:
+reusing a name starts a fresh history. `watch history` shows the latest 50
+cycles across all monitors. `watch history NAME` shows the current monitor
+(or previous records if the monitor has been removed). Use `--archived` to
+see records from removed monitors and pre-upgrade `[legacy]` rows, which
+cannot be reliably attributed to a particular monitor.
+
+History is kept indefinitely by default. To delete records older than 30
+days, set `watch_history_days = 30` under `[general]` and restart Watch.
+Cleanup runs at scheduler startup (including `run --once`) and every 24 hours.
+Set `0` to disable it. This affects cycle history only, not media or Archive.
+
+`task:NAME` loads a saved task; `profile:NAME` uses the profile's accounts
+and overrides (all content by default). For `custom:NAME`, create
+`~/.config/scrapmf/watch/NAME.toml` using the task format, for example:
+
+```toml
+[[accounts.instagram]]
+username = "example"
+kinds = ["Posts"]
+session = { source = "anonymous" }
+
+[[accounts.twitter]]
+username = "example"
+kinds = ["Media"]
+```
+
+Watch reloads sources each cycle and uses the usual site settings, session
+guards and Archive policy. Schedule and history are stored separately in
+`watch/watch.sqlite`. History includes job counts, failure categories and
+the number of distinct downloaded file paths reported and found on disk.
+
+On Linux, `cargo install --path . --locked` installs the executable. Register
+the user unit separately with the installed `scrapmf` command. Installation
+alone does not start Watch. To start it now and at login:
+
+```sh
+scrapmf watch service install
+scrapmf watch service enable
+scrapmf watch service start
+scrapmf watch service status
+journalctl --user -u scrapmf-watch.service
+```
+
+`enable` and `disable` control startup at login only. Use `start` or `stop`
+to change the current state. `restart` and `uninstall` are also available.
+`watch unit` prints the generated unit for inspection.
+
+The same service is available through `systemctl --user` without `sudo`:
+
+```sh
+systemctl --user status scrapmf-watch.service
+systemctl --user stop scrapmf-watch.service
+systemctl --user start scrapmf-watch.service
+systemctl --user restart scrapmf-watch.service
+```
+
+When updating an existing installation, stop Watch first, install the new
+binary, then run `scrapmf watch service install` again if its path changed.
+Run `scrapmf watch list` to upgrade the database before starting the service.
+
 More options: `-v` for progress, `-vv` for debug detail. Exit codes are `0`
 success, `1` error, `2` missing subcommand, `130` cancelled with <kbd>Ctrl</kbd>+<kbd>C</kbd>.
 

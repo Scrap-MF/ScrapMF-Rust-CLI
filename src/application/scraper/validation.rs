@@ -29,8 +29,6 @@ const ALLOW_LIST: &[&str] = &[
     "--sleep-request",
     "--sleep-429",
     "--limit-rate",
-    "--cookies",
-    "--cookies-from-browser",
     "--restrict-filenames",
     "--get-urls",
     "--photos-only",
@@ -60,6 +58,10 @@ pub fn validate_extra_args(args: &[String]) -> anyhow::Result<()> {
         let (flag, inline) = arg
             .split_once('=')
             .map_or((arg.as_str(), None), |(flag, value)| (flag, Some(value)));
+        anyhow::ensure!(
+            !matches!(flag, "--cookies" | "--cookies-from-browser"),
+            "{flag} cannot be set in extra_args: use the managed session selection instead"
+        );
         anyhow::ensure!(
             ALLOW_LIST.contains(&flag),
             "{}",

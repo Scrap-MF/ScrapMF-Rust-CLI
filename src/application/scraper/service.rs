@@ -1,15 +1,10 @@
 //! Scrape orchestration and backend execution.
-#[cfg(test)]
-pub(super) use super::diagnostics::rate_limit_backoff_secs;
-use super::diagnostics::{
-    FailureKind, classify_failure, is_threads_url, is_tiktok_url, sub_url_label,
-};
+use super::diagnostics::{classify_failure, is_threads_url, is_tiktok_url, sub_url_label};
 use super::finalization;
 use super::models::{ScrapeOutcome, ScrapeRequest};
 pub(super) use super::service_helpers::apply_sub_url_overrides;
 use super::service_helpers::{
-    RateLimitAction, annotate_not_found, ensure_success, maybe_retry_rate_limit, record_failure,
-    resolve_instagram_id,
+    annotate_not_found, ensure_success, record_failure, resolve_instagram_id,
 };
 #[cfg(test)]
 pub(super) use super::session_diagnostics::session_hint;
@@ -82,10 +77,32 @@ pub fn scrape(req: &ScrapeRequest, dry_run: bool) -> anyhow::Result<ScrapeOutcom
 pub fn scrape_with_hooks(
     req: &ScrapeRequest,
     dry_run: bool,
-    mut hooks: Option<&mut ScrapeHooks>,
+    hooks: Option<&mut ScrapeHooks>,
     abort: &std::sync::atomic::AtomicBool,
 ) -> anyhow::Result<ScrapeOutcome> {
-    crate::config::load()?.validate_selection(req.preset.as_deref())?;
+    run(req, dry_run, hooks, abort, false)
+}
+
+/// Tasks, profiles and scheduled work wait their turn instead of racing a
+/// manual scrape. Restrictions are checked again once the session is ours.
+pub fn scrape_queued(
+    req: &ScrapeRequest,
+    dry_run: bool,
+    hooks: Option<&mut ScrapeHooks>,
+    abort: &std::sync::atomic::AtomicBool,
+) -> anyhow::Result<ScrapeOutcome> {
+    run(req, dry_run, hooks, abort, true)
+}
+
+fn run(
+    req: &ScrapeRequest,
+    dry_run: bool,
+    mut hooks: Option<&mut ScrapeHooks>,
+    abort: &std::sync::atomic::AtomicBool,
+    queued: bool,
+) -> anyhow::Result<ScrapeOutcome> {
+    let config = crate::config::load()?;
+    config.validate_selection(req.preset.as_deref())?;
     validate_extra_args(&req.extra_args)?;
     if let Some(ref f) = req.cookies_file {
         validate_cookies_file(f)?;
@@ -106,21 +123,30 @@ pub fn scrape_with_hooks(
     // disposable sqlite cache seeded from it and drained back afterwards;
     // threads keeps its own ledger beside the media, so ours is bridged into
     // it directly instead. Both end up in the same JSONL.
-    let mut req = req.clone();
+    let original = req;
+    let mut req = original.clone();
     validate_url(&req.url)?;
     for url in &req.extra_urls {
         validate_url(url)?;
     }
+    // Capture locally once. Lock both the browser source and the identities
+    // in the exact snapshot passed to the provider, before network access.
+    let _captured_session = super::session::prepare_browser_session(&mut req, abort)?;
+    let guards = super::guard::SessionGuards::coordinate(
+        original,
+        queued,
+        abort,
+        config.general.session_interval_seconds,
+        req.cookies_file.as_deref(),
+    )?;
     if req.no_archive {
         req.archive = None;
         req.extra_args.retain(|arg| arg != "--archive");
     }
 
-    let captured_session = super::session::prepare_browser_session(&mut req);
     if abort.load(std::sync::atomic::Ordering::Relaxed) {
         return Err(ScrapmfError::Aborted.into());
     }
-    let _captured_session = captured_session?;
 
     let mut archive_keys: std::collections::HashSet<String> = Default::default();
     // (our entries JSONL, the store this provider was actually given)
@@ -197,6 +223,7 @@ pub fn scrape_with_hooks(
 
     let mut outcome = ScrapeOutcome::default();
     let mut cancelled = false;
+    let mut safety_error = None;
     let urls: Vec<&String> = std::iter::once(&req.url)
         .chain(req.extra_urls.iter())
         .collect();
@@ -238,56 +265,37 @@ pub fn scrape_with_hooks(
                         f(&format!("Instagram_id: {e}"));
                     }
                     outcome.failed.push(format!("{sub_url}: {e}"));
+                    let kind = classify_failure(&e.to_string());
+                    if kind.stops_run() {
+                        if let Err(error) = guards.block(sub_url, kind, &e.to_string()) {
+                            safety_error = Some(error);
+                        }
+                        break 'subextractors;
+                    }
                 }
             }
             continue;
         }
-        // A throttled sub-extractor is retried rather than accepted: the site
-        // asked us to slow down, which is a wait-and-continue, not a failure.
-        // gallery-dl does not retry a 429 itself (its `retry-codes` is empty
-        // for Instagram), so without this a single throttle silently costs the
-        // whole run and reports itself as a privacy problem.
-        let mut attempt = 0u32;
-        loop {
-            match super::runner::run_one_sub_scrape(
-                &req,
-                sub_url,
-                dry_run,
-                hooks.as_deref_mut(),
-                abort,
-            ) {
-                Ok(challenge_failures) => {
-                    outcome.success_count += 1;
-                    outcome.challenge_failures += challenge_failures;
-                    break;
+        match super::runner::run_one_sub_scrape(&req, sub_url, dry_run, hooks.as_deref_mut(), abort)
+        {
+            Ok(challenge_failures) => {
+                outcome.success_count += 1;
+                outcome.challenge_failures += challenge_failures;
+            }
+            Err(e) => {
+                if crate::error::is_aborted(&e) {
+                    cancelled = true;
+                    break 'subextractors;
                 }
-                Err(e) => {
-                    if crate::error::is_aborted(&e) {
-                        cancelled = true;
-                        break 'subextractors;
+                let msg = e.to_string();
+                let kind = classify_failure(&msg);
+                let msg = annotate_not_found(&req, sub_url, msg, outcome.success_count > 0, kind);
+                record_failure(&mut outcome, kind, sub_url, &msg, &e);
+                if kind.stops_run() {
+                    if let Err(error) = guards.block(sub_url, kind, &msg) {
+                        safety_error = Some(error);
                     }
-                    let msg = e.to_string();
-                    let kind = classify_failure(&msg);
-                    // "Not found" with no explanation is the least useful message
-                    // scrapmf can print. Name the sent account instead.
-                    let msg =
-                        annotate_not_found(&req, sub_url, msg, outcome.success_count > 0, kind);
-                    if kind == FailureKind::RateLimited {
-                        match maybe_retry_rate_limit(abort, hooks.as_deref_mut(), sub_url, attempt)
-                        {
-                            RateLimitAction::Retried => {
-                                attempt += 1;
-                                continue;
-                            }
-                            RateLimitAction::Aborted => {
-                                cancelled = true;
-                                break 'subextractors;
-                            }
-                            RateLimitAction::Exhausted => {}
-                        }
-                    }
-                    record_failure(&mut outcome, kind, sub_url, &msg, attempt, &e);
-                    break;
+                    break 'subextractors;
                 }
             }
         }
@@ -330,6 +338,12 @@ pub fn scrape_with_hooks(
         .context(super::models::ScrapeFailure {
             outcome,
             message: "download cancelled".into(),
+        }));
+    }
+    if let Some(error) = safety_error {
+        return Err(error.context(super::models::ScrapeFailure {
+            outcome,
+            message: "site restriction detected but could not persist session pause".into(),
         }));
     }
     if let Some(error) = archive_error {

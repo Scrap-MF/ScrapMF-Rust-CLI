@@ -9,9 +9,11 @@ pub mod integrity;
 pub mod layout;
 pub mod media_scan;
 pub mod planner;
+pub(crate) mod profile_jobs;
 pub mod runlog;
 pub mod scraper;
 pub mod tasks;
 pub mod threads_archive;
+pub mod watch;
 
 pub use scraper::ScrapeRequest;

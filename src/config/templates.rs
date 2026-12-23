@@ -240,7 +240,7 @@ pub fn ensure_example_sites() -> anyhow::Result<()> {
 #     By default scrapmf keeps its own per-account download archive in
 #     ~/.config/scrapmf/archive/<site>/<account>.jsonl — dedup is automatic;
 #     disable with [general] archive = false or `scrapmf scrape --no-archive`.
-#   extra_args = ["--restrict-filenames", "auto", "--proxy", "http://..."]  # allow-list: --proxy, --user-agent, --sleep, --sleep-request, --sleep-429, --limit-rate, --cookies, --cookies-from-browser, --restrict-filenames, --destination, --get-urls (--exec forbidden; ;|&$><` rejected)
+#   extra_args = ["--restrict-filenames", "auto", "--proxy", "http://..."]  # cookies must be configured through the session fields; HTTP retries are disabled for safety.
 #   filename_template = "{date:%Y-%m-%d}_{post_id}_{num:02d}.{extension}"  # → gallery-dl -o filename= (date first; _num:02d preserves carousel order 01,02,03)
 #   directory_template = ["{scrapmf_root}", "{category}", "{username}", "{subcategory}"]  # → PROFILE/instagram/ACCOUNT/posts
 #   media_id = "..."                       # custom media id filter
@@ -347,11 +347,8 @@ pub fn ensure_tiktok_site() -> anyhow::Result<()> {
         extra_args: vec![
             "--restrict-filenames".to_string(),
             "auto".to_string(),
-            // Robustness for large MP4 downloads from an expiring CDN:
-            // more per-file retries and a longer read timeout (defaults 4 / 30s
-            // truncate videos on flaky connections).
-            "--retries".to_string(),
-            "10".to_string(),
+            // Keep a longer read timeout for large MP4 downloads. Automatic
+            // HTTP retries are disabled by the safety policy.
             "--http-timeout".to_string(),
             "120".to_string(),
         ],
@@ -413,9 +410,9 @@ pub fn ensure_tiktok_site() -> anyhow::Result<()> {
 #   variant TikTok offers (sorted by width×height, no watermark). There is no
 #   quality/codec option to raise. Note: top-resolution variants are
 #   increasingly served as HEVC/H.265 — your player needs an HEVC decoder.
-# Robustness: --retries 10 + --http-timeout 120 — TikTok MP4s are large files from an
-#   expiring CDN; with gallery-dl defaults (4 retries / 30s timeout) flaky connections
-#   truncate videos. If a file ever comes out incomplete: delete it and re-run (the
+# Robustness: --http-timeout 120 — TikTok MP4s are large files from an
+#   expiring CDN. Automatic HTTP retries are disabled by the safety policy.
+#   If a file ever comes out incomplete: delete it and re-run (the
 #   deterministic {date}_{id} filename re-downloads only what is missing).
 #
 

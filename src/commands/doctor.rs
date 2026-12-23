@@ -239,10 +239,22 @@ pub fn collect(verbose: u8) -> (Vec<CheckLine>, bool) {
     {
         use crate::plugins::PluginState;
         match crate::plugins::threads_state() {
-            PluginState::Enabled(v) => out.push(CheckLine {
-                level: Level::Success,
-                text: crate::i18n::tf("doctor_plugins_threads_enabled", &[("v", &v)]),
-            }),
+            PluginState::Enabled(v) => {
+                out.push(CheckLine {
+                    level: Level::Success,
+                    text: crate::i18n::tf("doctor_plugins_threads_enabled", &[("v", &v)]),
+                });
+                if !crate::plugins::resolve_binary()
+                    .is_ok_and(|path| crate::plugins::supports_stop_on_restriction(&path))
+                {
+                    out.push(CheckLine {
+                        level: Level::Warn,
+                        text: "Threads plugin cannot be used for scraping until it supports \
+                               --stop-on-restriction"
+                            .into(),
+                    });
+                }
+            }
             PluginState::Disabled => out.push(CheckLine {
                 level: Level::Info,
                 text: crate::i18n::t("doctor_plugins_threads_disabled"),
@@ -253,10 +265,22 @@ pub fn collect(verbose: u8) -> (Vec<CheckLine>, bool) {
             }),
         }
         match crate::plugins::tiktok_state() {
-            PluginState::Enabled(v) => out.push(CheckLine {
-                level: Level::Success,
-                text: crate::i18n::tf("doctor_plugins_tiktok_enabled", &[("v", &v)]),
-            }),
+            PluginState::Enabled(v) => {
+                out.push(CheckLine {
+                    level: Level::Success,
+                    text: crate::i18n::tf("doctor_plugins_tiktok_enabled", &[("v", &v)]),
+                });
+                if !crate::plugins::resolve_tiktok_binary()
+                    .is_ok_and(|path| crate::plugins::supports_stop_on_restriction(&path))
+                {
+                    out.push(CheckLine {
+                        level: Level::Warn,
+                        text: "TikTok plugin cannot be used for scraping until it supports \
+                               --stop-on-restriction"
+                            .into(),
+                    });
+                }
+            }
             PluginState::Disabled => out.push(CheckLine {
                 level: Level::Info,
                 text: crate::i18n::t("doctor_plugins_tiktok_disabled"),
