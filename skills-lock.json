@@ -1,0 +1,75 @@
+{
+  "skills": {
+    "clean-architecture": {
+      "commit": "436074a61568d7805e94607bdedec4a73784a6da",
+      "computedHash": "16c740b7d76c50c96cd007c76109c9a43ab22af7132bd434b8931c3235e45a97",
+      "skillPath": "clean-architecture/SKILL.md",
+      "source": "wondelai/skills",
+      "sourceType": "github"
+    },
+    "cli-developer": {
+      "commit": "d1851f38b1b85a054bfb9059f222b503b6004f00",
+      "computedHash": "fd3d9640c3d06117a36f2d6b29a22d8fa70e0cc9aca945af76aa228beb3a8299",
+      "skillPath": "plugin/skills/cli-developer/SKILL.md",
+      "source": "Jeffallan/claude-skills",
+      "sourceType": "github"
+    },
+    "design-patterns": {
+      "commit": "a73d9bb7546d175c1fcf2cf3bc9a0dd3e1bd6caa",
+      "computedHash": "0b2c76d255c1515f620bf233eac213d478702c3ac522e89bb0f48f14af485885",
+      "skillPath": ".claude/skills/design-patterns/SKILL.md",
+      "source": "rtk-ai/rtk",
+      "sourceType": "github"
+    },
+    "git-commit": {
+      "commit": "b90a917abab5938d6769ccc57ac4d4ef5dfc1172",
+      "computedHash": "90716f49501831c6c0679509b295495021eae83923d6a39035ce7c2d9cd2e8f2",
+      "skillPath": "skills/git-commit/SKILL.md",
+      "source": "github/awesome-copilot",
+      "sourceType": "github"
+    },
+    "performance-optimization": {
+      "commit": "57d90c8b288b6d87787e6451f24af6e095ef4488",
+      "computedHash": "805ec07fe8c65b5d13cdece88c33174532e3f6a985587c39f321889198d51053",
+      "skillPath": "skills/performance-optimization/SKILL.md",
+      "source": "addyosmani/agent-skills",
+      "sourceType": "github"
+    },
+    "rust-best-practices": {
+      "commit": "7bb6475737811c4e20d6cee177d582b091ad44e0",
+      "computedHash": "7e12e68aa50152eb7ba9ea1f88ca5380c846ea0175f8ab6788bb79b7faf12ca0",
+      "skillPath": "skills/rust-best-practices/SKILL.md",
+      "source": "apollographql/skills",
+      "sourceType": "github"
+    },
+    "solid-principles": {
+      "commit": "a4df6472611513893a602e5cfe48a75a0a43f75f",
+      "computedHash": "65b2b910ecd234b09c9c6b95616df5bb45e0a3f00c3124c796697e892e08cddb",
+      "skillPath": "plugins/core/skills/solid-principles/SKILL.md",
+      "source": "TheBushidoCollective/han",
+      "sourceType": "github"
+    },
+    "stop-slop": {
+      "commit": "8da1f030185bdfe8471220585162991eaeb970e9",
+      "computedHash": "02a5b429945020ed8a5ed4024d57384258c2596f09ab42c3e7498a8a43ec1c36",
+      "skillPath": "SKILL.md",
+      "source": "hardikpandya/stop-slop",
+      "sourceType": "github"
+    },
+    "using-superpowers": {
+      "commit": "522986dabe61efd8bee711a6ffe30df679cf6195",
+      "computedHash": "cf497421f1f453fe906ddaf2191ac3bd5c8c9400a8e25c4f82bfabde1127523c",
+      "skillPath": "skills/using-superpowers/SKILL.md",
+      "source": "obra/superpowers",
+      "sourceType": "github"
+    },
+    "web-scraping": {
+      "commit": "a3571988d7be4e9d70e677006e313e72fe4e8328",
+      "computedHash": "3ad0a9d93ea855cd05237144529fb7cb3317bd75030608771c07c10b34f32548",
+      "skillPath": "dev-toolkit/skills/web-scraping/SKILL.md",
+      "source": "jamditis/claude-skills-journalism",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}

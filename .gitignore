@@ -7,9 +7,6 @@
 *.swo
 *~
 /downloads/
-.agents
+.agents/*
+!.agents/skills
 /dump/
-review.md
-# Local architecture notes
-ARCHITECTURE.md
-skills-lock.json
