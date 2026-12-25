@@ -760,11 +760,7 @@ mod tests {
 
     #[test]
     fn single_step_checklist_is_hidden_to_avoid_repeating_leaf() {
-        let mut dashboard = state(vec![row(
-            &["tiktok"],
-            "stories",
-            JobState::Running,
-        )]);
+        let mut dashboard = state(vec![row(&["tiktok"], "stories", JobState::Running)]);
         dashboard.set_steps(0, vec!["stories".into()]);
         dashboard.set_step(0, 1);
         let rows = render_jobs(&dashboard);
