@@ -51,8 +51,8 @@ pub(super) fn load_scrape_config() -> Option<config::Config> {
     }
 }
 
-/// A job as the preview and the dashboard pass it around:
-/// `(request, site key, label shown in the UI, content description)`.
+/// A structured job: request plus separate site, account, kind, root and
+/// optional visible label metadata.
 pub(super) use crate::application::planner::{ScrapeJob, jobs_for_account};
 
 /// The session chosen for this run, and whether the question was shown at all.

@@ -202,15 +202,74 @@ mod tests {
     }
 
     #[test]
-    fn stories_url_uses_pinned_cli_flag_once_and_drops_legacy_flag() {
-        let mut req = request("https://www.tiktok.com/@person/stories");
-        req.extra_args = vec!["--only-stories".into()];
+    fn stories_url_uses_pinned_cli_flag_once_for_current_and_legacy_flags() {
+        for flag in ["--stories-only", "--only-stories"] {
+            let mut req = request("https://www.tiktok.com/@person/stories");
+            req.extra_args = vec![flag.into()];
+            let args = strings(Tikstractormf.build_args(&req).unwrap());
+            assert_eq!(
+                args.iter().filter(|arg| *arg == "--stories-only").count(),
+                1,
+                "{flag}: {args:?}"
+            );
+            assert!(!args.iter().any(|arg| arg == "--only-stories"));
+        }
+    }
+
+    #[test]
+    fn native_all_omits_content_flags_and_keeps_operational_options() {
+        let mut req = request("https://www.tiktok.com/@person/posts");
+        req.profile_name = Some("saved-task".into());
+        req.output = Some("/tmp/media".into());
+        req.cookies_file = Some("/tmp/cookies.txt".into());
+        req.cookies_from_browser = Some("firefox".into());
+        req.filename_template = Some("{post_id}.{extension}".into());
+        req.directory_template = Some(vec![
+            "{scrapmf_root}".into(),
+            "{category}".into(),
+            "{username}".into(),
+            "{subcategory}".into(),
+        ]);
+        req.rate_limit = Some(RateLimit {
+            sleep: Some("3".into()),
+            sleep_request: Some("4".into()),
+            sleep_429: Some(60),
+            limit_rate: None,
+        });
         let args = strings(Tikstractormf.build_args(&req).unwrap());
-        assert_eq!(
-            args.iter().filter(|arg| *arg == "--stories-only").count(),
-            1
-        );
-        assert!(!args.iter().any(|arg| arg == "--only-stories"));
+        for forbidden in [
+            "--photos-only",
+            "--videos-only",
+            "--stories-only",
+            "--profile-pic-only",
+            "--include",
+        ] {
+            assert!(!args.iter().any(|arg| arg == forbidden), "{args:?}");
+        }
+        for expected in [
+            "--cookies",
+            "/tmp/cookies.txt",
+            "--cookies-from-browser",
+            "firefox",
+            "--dest",
+            "/tmp/media",
+            "--filename-template",
+            "--directory-template",
+            "saved-task/{category}/{username}/{subcategory}",
+            "--cooldown",
+            "3000",
+            "--rps",
+            "0.25",
+            "--batch-cooldown",
+            "60000",
+            "--stop-on-restriction",
+            "https://www.tiktok.com/@person/posts",
+        ] {
+            assert!(
+                args.iter().any(|arg| arg == expected),
+                "missing {expected}: {args:?}"
+            );
+        }
     }
 
     #[test]

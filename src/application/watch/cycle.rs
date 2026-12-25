@@ -48,7 +48,8 @@ fn cycle(m: &Monitor, abort: &AtomicBool) -> Result<ResultRow> {
         reasons.insert("invalid account".to_owned());
     }
     let db = storage::open()?;
-    for (req, ..) in plan.jobs {
+    for job in plan.jobs {
+        let req = job.request;
         let enabled = storage::is_enabled(&db, m.id)?;
         if !enabled || abort.load(Ordering::Relaxed) {
             return Ok(ResultRow {

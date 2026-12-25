@@ -45,6 +45,7 @@ hex = "0.4"
 fs2 = "0.4"
 signal-hook = { version = "0.3", default-features = false }
 httpdate = "1"
+unicode-width = "0.2"
 
 [target.'cfg(windows)'.dependencies]
 # Windows-only key recovery. Unix uses the native keyring/cookie adapters.

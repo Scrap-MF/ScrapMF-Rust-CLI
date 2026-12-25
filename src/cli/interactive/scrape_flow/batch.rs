@@ -55,7 +55,8 @@ pub(super) fn execute_batch(requests: Vec<ScrapeJob>, cfg: &config::Config) -> S
     // Reject only affected jobs; an unavailable plugin must not block healthy
     // accounts on other sites. Use the same router as the command preview.
     let mut requests = requests;
-    requests.retain(|(request, site, user, _)| {
+    requests.retain(|job| {
+        let request = &job.request;
         if let Err(error) = cfg.validate_selection(request.preset.as_deref()) {
             crate::output::print_error(&error.to_string());
             return false;
@@ -68,8 +69,8 @@ pub(super) fn execute_batch(requests: Vec<ScrapeJob>, cfg: &config::Config) -> S
             crate::output::print_error(&crate::i18n::tf(
                 "batch_provider_unavailable",
                 &[
-                    ("site", site),
-                    ("username", user),
+                    ("site", &job.site),
+                    ("username", job.display_account()),
                     ("provider", provider.name()),
                 ],
             ));
@@ -96,18 +97,13 @@ pub(super) fn execute_batch(requests: Vec<ScrapeJob>, cfg: &config::Config) -> S
 
     // TTY: batch runs inside the ratatui dashboard (alternate screen).
     if tty {
-        let labels = requests
+        let rows = requests
             .iter()
-            .map(|(req, site, username, _)| {
-                // Sub-process names are NOT baked into the header — the
-                // dashboard renders them as a per-job checklist.
-                let _ = (&req.url, &req.extra_urls);
-                format!("{site}:{username}")
-            })
+            .map(|job| (job.display_path(), job.display_leaf()))
             .collect::<Vec<_>>();
-        let state = Arc::new(std::sync::Mutex::new(crate::ui::DashboardState::new(
-            labels,
-        )));
+        let state = Arc::new(std::sync::Mutex::new(
+            crate::ui::DashboardState::new_with_paths(rows),
+        ));
         let mut was_cancelled = false;
         // Reports are collected during the run and printed AFTER the
         // dashboard closes: the alternate screen cannot be copied from, and
@@ -123,7 +119,10 @@ pub(super) fn execute_batch(requests: Vec<ScrapeJob>, cfg: &config::Config) -> S
             .collect();
 
         crate::ui::run_dashboard(state.clone(), abort.clone(), true, || {
-            for (i, (req, site, username, _desc)) in requests.iter().enumerate() {
+            for (i, job) in requests.iter().enumerate() {
+                let req = &job.request;
+                let site = job.site.as_str();
+                let username = job.display_account();
                 let key = session_key(req);
                 if blocked_sessions.contains(&key) {
                     state
@@ -294,23 +293,30 @@ pub(super) fn execute_batch(requests: Vec<ScrapeJob>, cfg: &config::Config) -> S
             }
         });
 
+        let mut lines: Vec<String> = Vec::new();
         if was_cancelled {
-            println!("{}", crate::i18n::t("canceled_warning"));
+            lines.push(crate::i18n::t("canceled_warning"));
         }
         for rep in &job_reports {
-            for (stderr, line) in rep {
-                if *stderr {
-                    eprintln!("{line}");
-                } else {
-                    println!("{line}");
+            for (_stderr, line) in rep {
+                // The dashboard already shows per-job success; keep only actionable details.
+                if line.starts_with("✔ ") && line.contains(" done ") {
+                    continue;
                 }
+                lines.push(line.clone());
             }
+        }
+        if !lines.is_empty() {
+            crate::cli::interactive::menu::notice(&crate::i18n::t("download_content"), &lines);
         }
         return Step::Value(());
     }
 
     // Non-TTY (CI/pipes): raw inherited output as before
-    for (i, (req, site, username, _desc)) in requests.into_iter().enumerate() {
+    for (i, job) in requests.into_iter().enumerate() {
+        let site = job.site.clone();
+        let username = job.display_account().to_owned();
+        let req = job.request;
         let key = session_key(&req);
         if blocked_sessions.contains(&key) {
             eprintln!("⚠ {site}:{username} skipped: session paused after a site restriction");

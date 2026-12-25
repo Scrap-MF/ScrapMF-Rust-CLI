@@ -1,7 +1,7 @@
 //! Prepare a selected profile account without opening a terminal or touching the network.
 use super::{
     content::{build_tagged_urls, select_urls},
-    planner::ScrapeJob,
+    planner::{ScrapeJob, is_native_all},
     scraper::{ScrapeRequest, validate_url},
 };
 use crate::{
@@ -44,6 +44,20 @@ pub(crate) fn prepare(
     let Some((url, extra_urls)) = select_urls(&tagged, kinds) else {
         return Ok(requests);
     };
+    // Complete Threads/TikTok selections run natively in one process without
+    // content flags or story/avatar sub-URLs. The complete TikTok set is
+    // checked here as prepared input; batch validation rejects unavailable
+    // plugins before execution.
+    let native_all = is_native_all(site_name, kinds, true);
+    let url = if native_all && site_name == "tiktok" {
+        tagged
+            .iter()
+            .find(|(kind, _)| matches!(kind, ContentKind::Videos | ContentKind::Photos))
+            .map(|(_, url)| url.clone())
+            .unwrap_or(url)
+    } else {
+        url
+    };
     validate_url(&url)?;
     let mut site = cfg.sites.get(site_name).cloned().unwrap_or_default();
     if let Some(overrides) = profile.overrides.get(site_name) {
@@ -60,7 +74,7 @@ pub(crate) fn prepare(
         archive,
         rate_limit,
         filename_template,
-        directory_template,
+        mut directory_template,
         extractor: mut extractor_options,
         ..
     } = site;
@@ -68,7 +82,7 @@ pub(crate) fn prepare(
     // TikTok real filtering: selecting only Videos or only Photos sets the
     // extractor's native photos/videos options (verified in tiktok.py:
     // self.photo = config("photos", True); self.video = config("videos", True))
-    if site_name == "tiktok" {
+    if site_name == "tiktok" && !native_all {
         let wants_videos = kinds.contains(&ContentKind::Videos);
         let wants_photos = kinds.contains(&ContentKind::Photos);
         if wants_videos != wants_photos {
@@ -81,6 +95,16 @@ pub(crate) fn prepare(
             }
         }
     }
+    if native_all && directory_template.is_none() {
+        // The generated TikTok site uses extractor tables for gallery-dl's
+        // layout; the native plugin only receives `--directory-template`.
+        directory_template = Some(vec![
+            "{scrapmf_root}".to_string(),
+            "{category}".to_string(),
+            "{username}".to_string(),
+            "{subcategory}".to_string(),
+        ]);
+    }
 
     let extra_args = super::tasks::resolve_extra_args(&site.extra_args, &account.extra_args);
     let output = account
@@ -88,6 +112,7 @@ pub(crate) fn prepare(
         .or_else(|| profile.output_dir.clone())
         .or(site.output_dir)
         .or_else(|| Some(crate::config::expand_output_dir(&cfg.general.output_dir)));
+    let root = (!profile_choice.is_empty()).then(|| profile_choice.to_owned());
 
     // Twitter Media needs TWO passes (photos / videos): per-FILE conditional
     // directories don't work on twitter ({type} is only set after the
@@ -144,12 +169,10 @@ pub(crate) fn prepare(
 
                 ..Default::default()
             };
-            requests.push((
-                pass_req,
-                site_name.to_owned(),
-                format!("{username} ({pass})"),
-                pass.to_string(),
-            ));
+            requests.push(
+                ScrapeJob::new(pass_req, site_name.to_owned(), username.clone(), pass)
+                    .with_root(root.clone()),
+            );
         }
         return Ok(requests);
     }
@@ -166,18 +189,19 @@ pub(crate) fn prepare(
         extractor_options,
         filename_template,
         directory_template,
-        extra_urls,
+        extra_urls: if native_all { Vec::new() } else { extra_urls },
         profile_name: Some(profile_choice.to_owned()),
         extra_extractor_opts: Vec::new(),
 
         ..Default::default()
     };
-    requests.push((req, site_name.to_owned(), username, kinds_desc));
+    requests.push(ScrapeJob::new(req, site_name.to_owned(), username, kinds_desc).with_root(root));
 
     Ok(requests)
 }
 
 #[cfg(test)]
+#[allow(clippy::expect_used)]
 mod tests {
     use super::*;
 
@@ -217,18 +241,96 @@ mod tests {
             "all".into(),
         )?;
         assert_eq!(jobs.len(), 2);
-        for (request, _, _, pass) in &jobs {
-            assert_eq!(request.filename_template.as_deref(), Some("profile"));
-            assert!(request.cookies_file.is_none());
-            assert_eq!(request.cookies_from_browser.as_deref(), Some("firefox"));
+        assert_eq!(jobs[0].kind, "photos");
+        assert_eq!(jobs[1].kind, "videos");
+        for job in &jobs {
+            assert_eq!(job.account, "sample");
+            assert_eq!(job.root.as_deref(), Some("test"));
+            assert_eq!(job.request.filename_template.as_deref(), Some("profile"));
+            assert!(job.request.cookies_file.is_none());
+            assert_eq!(job.request.cookies_from_browser.as_deref(), Some("firefox"));
             assert_eq!(
-                request.extra_urls.len(),
-                if pass == "videos" { 2 } else { 0 }
+                job.request.extra_urls.len(),
+                if job.kind == "videos" { 2 } else { 0 }
             );
         }
         assert_eq!(
             cfg.sites["twitter"].filename_template.as_deref(),
             Some("site")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn threads_and_tiktok_all_are_one_native_request_without_sub_urls() -> anyhow::Result<()> {
+        let profile = Profile::default();
+        let account = Account {
+            username: Some("person".into()),
+            ..Default::default()
+        };
+
+        let threads = prepare(
+            &Config::default(),
+            &profile,
+            "saved",
+            "threads",
+            &account,
+            &[
+                ContentKind::Photos,
+                ContentKind::Videos,
+                ContentKind::Profile,
+            ],
+            "all content".into(),
+        )?;
+        assert_eq!(threads.len(), 1);
+        assert_eq!(threads[0].account, "person");
+        assert_eq!(threads[0].root.as_deref(), Some("saved"));
+        assert_eq!(threads[0].request.url, "https://www.threads.com/@person");
+        assert!(threads[0].request.extra_urls.is_empty());
+        assert!(!threads[0].request.profile_pic_only);
+        assert!(!threads[0].request.extra_args.iter().any(|arg| matches!(
+            arg.as_str(),
+            "--photos-only" | "--videos-only" | "--profile-pic-only"
+        )));
+
+        let tiktok = prepare(
+            &Config::default(),
+            &profile,
+            "saved",
+            "tiktok",
+            &account,
+            &[
+                ContentKind::Videos,
+                ContentKind::Photos,
+                ContentKind::Stories,
+                ContentKind::Profile,
+            ],
+            "all content".into(),
+        )?;
+        assert_eq!(tiktok.len(), 1);
+        assert_eq!(tiktok[0].account, "person");
+        assert_eq!(
+            tiktok[0].request.url,
+            "https://www.tiktok.com/@person/posts"
+        );
+        assert!(tiktok[0].request.extra_urls.is_empty());
+        assert!(!tiktok[0].request.profile_pic_only);
+        assert!(!tiktok[0].request.extra_args.iter().any(|arg| matches!(
+            arg.as_str(),
+            "--videos-only" | "--photos-only" | "--stories-only" | "--profile-pic-only"
+        )));
+        assert_eq!(
+            tiktok[0]
+                .request
+                .directory_template
+                .as_deref()
+                .expect("structured template"),
+            [
+                "{scrapmf_root}",
+                "{category}",
+                "{username}",
+                "{subcategory}"
+            ]
         );
         Ok(())
     }

@@ -15,5 +15,10 @@
   only on input or resize. Respect cancellation before opening the editor.
 - Share session locks, cooldowns and explicit restriction recovery across
   processes. Persist server retry deadlines independently of Archive.
-- Require guarded Threads 1.5.0 and TikTok 1.7.0 plugins. Stop managed
+- Require guarded Threads 1.6.0 and TikTok 1.7.2 plugins. Stop managed
   gallery-dl requests on restricted HTTP responses.
+- Group downloads in the interactive dashboard by task/profile, site, account
+  and content. Full "All" selections for Threads and TikTok run in one native
+  plugin process without content-selection flags; files then follow the
+  plugin's native layout instead of separate content folders. Partial
+  selections keep their content-specific flags and folders.

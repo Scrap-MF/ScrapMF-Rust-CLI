@@ -34,6 +34,7 @@ const ALLOW_LIST: &[&str] = &[
     "--photos-only",
     "--videos-only",
     "--only-stories",
+    "--stories-only",
     "--profile-pic-only",
     "--archive",
     "--retries",
@@ -76,6 +77,7 @@ pub fn validate_extra_args(args: &[String]) -> anyhow::Result<()> {
                 | "--photos-only"
                 | "--videos-only"
                 | "--only-stories"
+                | "--stories-only"
                 | "--profile-pic-only"
                 | "--archive"
                 | "--force-ipv4"

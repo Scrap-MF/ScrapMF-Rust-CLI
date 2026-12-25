@@ -137,7 +137,8 @@ session = { source = "anonymous" }
         let plan = prepare_task(&task, &config);
         assert!(plan.rejected.is_empty());
         assert_eq!(plan.jobs.len(), 2);
-        for ((req, ..), user) in plan.jobs.iter().zip(["ana", "luis"]) {
+        for (job, user) in plan.jobs.iter().zip(["ana", "luis"]) {
+            let req = &job.request;
             assert_eq!(
                 req.directory_template
                     .as_deref()
@@ -155,8 +156,8 @@ session = { source = "anonymous" }
                 ["Seguimiento", "instagram", user, "stories", "{date:%Y}"]
             );
         }
-        assert_eq!(plan.jobs[0].0.extra_urls.len(), 1);
-        assert!(plan.jobs[1].0.extra_urls.is_empty());
+        assert_eq!(plan.jobs[0].request.extra_urls.len(), 1);
+        assert!(plan.jobs[1].request.extra_urls.is_empty());
     }
 
     #[test]
@@ -178,8 +179,8 @@ kinds = ["Stories"]
         let prepared = prepare_task(&task, &Config::default());
         assert_eq!(prepared.jobs.len(), 1);
         assert_eq!(prepared.rejected.len(), 1);
-        assert!(prepared.jobs[0].0.cookies_file.is_none());
-        assert!(prepared.jobs[0].0.cookies_from_browser.is_none());
-        assert!(prepared.jobs[0].0.url.contains("/valid/"));
+        assert!(prepared.jobs[0].request.cookies_file.is_none());
+        assert!(prepared.jobs[0].request.cookies_from_browser.is_none());
+        assert!(prepared.jobs[0].request.url.contains("/valid/"));
     }
 }

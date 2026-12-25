@@ -102,26 +102,46 @@ fn plugin_submenu(def: &PluginDef) {
         match choice.as_str() {
             s if s == crate::i18n::t("back") => return,
             c if c == enable_label || c == update_label => {
-                let res = match def.id {
-                    "threads" => plugins::install(),
-                    "tiktok" => plugins::install_tiktok(),
-                    _ => Ok(()),
+                let updating = matches!(state, PluginState::Enabled(_));
+                let pin = def.pin.unwrap_or_default();
+                let view_title = if updating {
+                    crate::i18n::tf(
+                        "plugins_install_view_updating",
+                        &[("title", def.title), ("pin", pin)],
+                    )
+                } else {
+                    crate::i18n::tf(
+                        "plugins_install_view_installing",
+                        &[("title", def.title), ("pin", pin)],
+                    )
                 };
-                if let Err(e) = res {
-                    eprintln!(
-                        "{}",
-                        crate::i18n::tf("install_failed_x", &[("e", &e.to_string())])
-                    );
-                } else if matches!(state, PluginState::NotInstalled | PluginState::Disabled) {
-                    println!(
-                        "{}",
-                        crate::i18n::tf(
-                            "plugin_enabled_by",
-                            &[("title", def.title), ("vendor", def.vendor)]
-                        )
-                    );
+                let res =
+                    match def.id {
+                        "threads" => crate::cli::interactive::install_view::run_install(
+                            view_title,
+                            |progress| plugins::install_with_progress(progress),
+                        ),
+                        "tiktok" => crate::cli::interactive::install_view::run_install(
+                            view_title,
+                            |progress| plugins::install_tiktok_with_progress(progress),
+                        ),
+                        _ => Ok(()),
+                    };
+                if let Err(error) = res {
+                    let mut lines: Vec<String> = Vec::new();
+                    for (idx, line) in error.lines().enumerate() {
+                        if idx == 0 {
+                            lines.push(crate::i18n::tf("install_failed_x", &[("e", line)]));
+                        } else {
+                            lines.push(line.to_string());
+                        }
+                    }
+                    if lines.is_empty() {
+                        lines.push(crate::i18n::tf("install_failed_x", &[("e", &error)]));
+                    }
+                    let context = crate::i18n::t("plugins");
+                    crate::cli::interactive::menu::notice(&context, &lines);
                 }
-                pause();
             }
             s if s == reenable_label => {
                 let res = match def.id {

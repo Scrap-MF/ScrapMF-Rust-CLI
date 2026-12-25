@@ -30,13 +30,65 @@ use std::path::{Path, PathBuf};
 
 /// Exact upstream release scrapmf installs. Bump manually per scrapmf
 /// release (same policy as `application::backend::GALLERY_DL_PIN`).
-pub const THREADSTRACTOR_PIN: &str = "1.5.0";
+pub const THREADSTRACTOR_PIN: &str = "1.6.0";
 
 /// Exact upstream release of the tiktok plugin scrapmf installs.
-pub const TIKSTRACTOR_PIN: &str = "1.7.0";
+pub const TIKSTRACTOR_PIN: &str = "1.7.2";
 
 /// Public PyPI spec used by `pip install` during Enable (tiktok).
-pub const TIKSTRACTOR_SPEC: &str = "tikstractormf[browser,antibot]==1.7.0";
+pub const TIKSTRACTOR_SPEC: &str = "tikstractormf[browser,antibot]==1.7.2";
+
+/// One observable step of a plugin install/update.
+///
+/// The CLI wrapper prints these directly; the interactive Plugins menu routes
+/// them into a full-screen log box instead of letting Python draw over the TUI.
+#[derive(Debug, Clone)]
+pub enum InstallEvent {
+    /// Human-readable phase shown above the install log.
+    Phase(String),
+    /// A stdout line from a Python/pip/Playwright subprocess.
+    Stdout(String),
+    /// A stderr line from a Python/pip/Playwright subprocess.
+    Stderr(String),
+    /// A non-fatal install warning (for example, Chromium download failure).
+    Warning(String),
+    /// Final success message.
+    Success(String),
+}
+
+fn print_install_event(event: InstallEvent) {
+    use crate::output;
+    match event {
+        InstallEvent::Phase(msg) => output::print_info(&msg),
+        InstallEvent::Stdout(line) => println!("{line}"),
+        InstallEvent::Stderr(line) => eprintln!("{line}"),
+        InstallEvent::Warning(msg) => output::print_help(&msg),
+        InstallEvent::Success(msg) => output::print_success(&msg),
+    }
+}
+
+fn run_install_command(
+    progress: &mut dyn FnMut(InstallEvent),
+    binary: &str,
+    args: &[std::ffi::OsString],
+) -> Result<std::process::ExitStatus, crate::error::ScrapmfError> {
+    crate::process::Executor::run_checked_streaming(
+        binary,
+        args,
+        crate::process::ProcessLimits::streaming(),
+        &mut |stream, line| {
+            let event = match stream {
+                crate::process::executor::LineStream::Stdout => {
+                    InstallEvent::Stdout(line.to_string())
+                }
+                crate::process::executor::LineStream::Stderr => {
+                    InstallEvent::Stderr(line.to_string())
+                }
+            };
+            progress(event);
+        },
+    )
+}
 
 /// A local installation may differ from the pinned marker. Check the CLI
 /// actually selected for execution before entrusting it with a session.
@@ -98,7 +150,7 @@ pub fn by_id(id: &str) -> Option<&'static PluginDef> {
 /// Public git source used by `pip install` during Enable.
 pub const THREADSTRACTOR_REPO: &str = "https://github.com/ExtractorsMF/ThreadstractorMF";
 
-const PKG_SPEC: &str = "threadstractormf[browser]==1.5.0";
+const PKG_SPEC: &str = "threadstractormf[browser]==1.6.0";
 
 /// Lifecycle state of the threads plugin.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -373,46 +425,55 @@ pub fn resolve_tiktok_binary() -> anyhow::Result<PathBuf> {
 /// the Playwright fallback works) → download Chromium into the shared
 /// ms-playwright cache (~150MB, skipped automatically when already present)
 /// → smoke-launch headless Chromium → expose the entry point → create the
-/// threads site template. Progress goes straight to the terminal (inherited
-/// stdio) because this runs from the plain-terminal Plugins menu.
+/// threads site template. Output goes through [`InstallEvent`] so the CLI can
+/// print it while the interactive menu can render it inside its own box.
 pub fn install() -> anyhow::Result<()> {
-    use crate::output;
+    install_with_progress(&mut print_install_event)
+}
+
+/// As [`install`], reporting each phase and subprocess line to `progress`.
+pub fn install_with_progress(progress: &mut dyn FnMut(InstallEvent)) -> anyhow::Result<()> {
     let venv =
         threads_venv().ok_or_else(|| anyhow::anyhow!("cannot determine scrapmf data dir"))?;
     std::fs::create_dir_all(&venv)?;
     crate::config::restrict_perms(&venv, true);
-    output::print_info(&crate::i18n::tf(
+    progress(InstallEvent::Phase(crate::i18n::tf(
         "plugins_creating_venv",
         &[("path", &venv.display().to_string())],
-    ));
+    )));
     let python = if cfg!(windows) { "python" } else { "python3" };
-    crate::process::Executor::run_inherited_checked(
+    run_install_command(
+        progress,
         python,
         &["-m".into(), "venv".into(), venv.as_os_str().to_owned()],
     )?;
 
     let pip = venv_pip(&venv);
-    output::print_info(&crate::i18n::tf(
+    progress(InstallEvent::Phase(crate::i18n::tf(
         "plugins_installing_threads",
         &[("pin", THREADSTRACTOR_PIN)],
-    ));
-    crate::process::Executor::run_inherited_checked(&pip.0, &pip.1)?;
+    )));
+    run_install_command(progress, &pip.0, &pip.1)?;
 
     // Chromium for the Playwright DOM fallback. Shared user-level cache:
     // re-runs are cheap when it already exists.
-    output::print_info(&crate::i18n::t("plugins_downloading_chromium"));
+    progress(InstallEvent::Phase(crate::i18n::t(
+        "plugins_downloading_chromium",
+    )));
     let pw_install = playwright_cli(&venv);
-    if let Err(e) = crate::process::Executor::run_inherited_checked(&pw_install.0, &pw_install.1) {
-        output::print_help(&crate::i18n::tf(
+    if let Err(e) = run_install_command(progress, &pw_install.0, &pw_install.1) {
+        progress(InstallEvent::Warning(crate::i18n::tf(
             "plugins_chromium_download_failed",
             &[("e", &e.to_string()), ("pw", pw_install.0.as_str())],
-        ));
+        )));
     }
 
     // Smoke test: headless launch proves browser + system libs are usable.
     let py = venv_python(&venv);
-    output::print_info(&crate::i18n::t("plugins_verifying_chromium"));
-    crate::process::Executor::run_inherited_checked(&py.0, &py.1)?;
+    progress(InstallEvent::Phase(crate::i18n::t(
+        "plugins_verifying_chromium",
+    )));
+    run_install_command(progress, &py.0, &py.1)?;
 
     // Expose the entry point where doctor/backend look for it.
     let src =
@@ -447,44 +508,51 @@ pub fn install() -> anyhow::Result<()> {
 
     // Site template lives only while the plugin exists.
     crate::config::ensure_threads_site()?;
-    output::print_success(&crate::i18n::tf(
+    progress(InstallEvent::Success(crate::i18n::tf(
         "plugins_threads_enabled",
         &[("pin", THREADSTRACTOR_PIN)],
-    ));
+    )));
     Ok(())
 }
 
 /// Install (or re-install/update) the tiktok plugin at the pinned version.
 pub fn install_tiktok() -> anyhow::Result<()> {
-    use crate::output;
+    install_tiktok_with_progress(&mut print_install_event)
+}
+
+/// As [`install_tiktok`], reporting each phase and subprocess line to `progress`.
+pub fn install_tiktok_with_progress(progress: &mut dyn FnMut(InstallEvent)) -> anyhow::Result<()> {
     let venv = tiktok_venv().ok_or_else(|| anyhow::anyhow!("cannot determine scrapmf data dir"))?;
     std::fs::create_dir_all(&venv)?;
     crate::config::restrict_perms(&venv, true);
-    output::print_info(&crate::i18n::tf(
+    progress(InstallEvent::Phase(crate::i18n::tf(
         "plugins_creating_venv",
         &[("path", &venv.display().to_string())],
-    ));
+    )));
     let python = if cfg!(windows) { "python" } else { "python3" };
-    crate::process::Executor::run_inherited_checked(
+    run_install_command(
+        progress,
         python,
         &["-m".into(), "venv".into(), venv.as_os_str().to_owned()],
     )?;
 
     let pip = venv_python_pip(&venv);
-    output::print_info(&crate::i18n::tf(
+    progress(InstallEvent::Phase(crate::i18n::tf(
         "plugins_installing_tiktok",
         &[("pin", TIKSTRACTOR_PIN)],
-    ));
-    crate::process::Executor::run_inherited_checked(&pip.0, &pip.1)?;
+    )));
+    run_install_command(progress, &pip.0, &pip.1)?;
 
     // Playwright/Chromium for the optional browser fallback. Best-effort.
-    output::print_info(&crate::i18n::t("plugins_downloading_chromium"));
+    progress(InstallEvent::Phase(crate::i18n::t(
+        "plugins_downloading_chromium",
+    )));
     let pw_install = playwright_cli(&venv);
-    if let Err(e) = crate::process::Executor::run_inherited_checked(&pw_install.0, &pw_install.1) {
-        output::print_help(&crate::i18n::tf(
+    if let Err(e) = run_install_command(progress, &pw_install.0, &pw_install.1) {
+        progress(InstallEvent::Warning(crate::i18n::tf(
             "plugins_chromium_download_failed",
             &[("e", &e.to_string()), ("pw", pw_install.0.as_str())],
-        ));
+        )));
     }
 
     // Smoke test and verify the pinned CLI before writing the installed marker.
@@ -519,10 +587,10 @@ pub fn install_tiktok() -> anyhow::Result<()> {
 
     set_tiktok_disabled(false)?;
     crate::config::ensure_tiktok_site()?;
-    output::print_success(&crate::i18n::tf(
+    progress(InstallEvent::Success(crate::i18n::tf(
         "plugins_tiktok_enabled",
         &[("pin", TIKSTRACTOR_PIN)],
-    ));
+    )));
     Ok(())
 }
 

@@ -16,9 +16,21 @@ pub(in crate::cli::interactive) fn preview_and_execute(
         "ready_jobs",
         &[("count", &requests.len().to_string())],
     )];
-    for (index, (request, site, username, kinds)) in requests.iter().enumerate() {
-        let output = request.output.as_ref().unwrap_or(&cfg.general.output_dir);
-        summary.push(format!("  {}. {site}:{username} → {kinds}", index + 1));
+    for (index, job) in requests.iter().enumerate() {
+        let output = job
+            .request
+            .output
+            .as_ref()
+            .unwrap_or(&cfg.general.output_dir);
+        let location = match &job.label {
+            Some(label) if !label.is_empty() => format!("{} → {label}", job.site),
+            _ => format!("{}:{} → {}", job.site, job.account, job.kind),
+        };
+        let location = match &job.root {
+            Some(root) if !root.is_empty() => format!("{root} / {location}"),
+            _ => location,
+        };
+        summary.push(format!("  {}. {location}", index + 1));
         summary.push(format!("     → {}", output.display()));
     }
     let proceed = if std::io::IsTerminal::is_terminal(&std::io::stdout()) {

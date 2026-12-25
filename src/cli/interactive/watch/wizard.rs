@@ -550,13 +550,14 @@ pub(super) fn add(db: &Connection) -> anyhow::Result<()> {
                     option("edit", "watch_add_help"),
                     option("watch_cancel", "watch_cancel_help"),
                 ];
-                for (req, site, user, kind) in plan.jobs {
-                    let label = format!("{site} · {user} · {kind}");
+                for job in plan.jobs {
+                    let label = format!("{} · {} · {}", job.site, job.display_account(), job.kind);
+                    let req = job.request;
                     entries[0].1.push(label.clone());
                     entries.push((
                         label,
                         vec![
-                            kind,
+                            job.kind,
                             req.output.unwrap_or_default().display().to_string(),
                             if let Some(browser) = req.cookies_from_browser {
                                 format!("{}: {browser}", t("watch_browser"))

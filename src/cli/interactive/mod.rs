@@ -198,6 +198,7 @@ pub(crate) mod browser;
 mod content;
 pub(crate) mod doctor_view;
 pub(crate) mod home;
+mod install_view;
 pub mod menu;
 pub(crate) mod plugins_menu;
 mod profiles;

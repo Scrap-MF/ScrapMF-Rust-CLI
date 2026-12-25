@@ -140,7 +140,7 @@ pub(super) fn describe_cookie_source(req: &ScrapeRequest) -> String {
 /// Distinct site keys carried by these jobs, sorted. Used to offer only the
 /// cookie profiles that can actually authenticate the batch.
 pub(super) fn distinct_sites(jobs: &[ScrapeJob]) -> Vec<String> {
-    let mut v: Vec<String> = jobs.iter().map(|(_, site, ..)| site.clone()).collect();
+    let mut v: Vec<String> = jobs.iter().map(|job| job.site.clone()).collect();
     v.sort();
     v.dedup();
     v
@@ -163,10 +163,10 @@ pub(super) fn apply_cookie_file_where<F>(jobs: &mut [ScrapeJob], file: &std::pat
 where
     F: Fn(usize, &str) -> bool,
 {
-    for (i, (req, site, ..)) in jobs.iter_mut().enumerate() {
-        if wants(i, site) {
-            req.cookies_file = Some(file.to_path_buf());
-            req.cookies_from_browser = None;
+    for (i, job) in jobs.iter_mut().enumerate() {
+        if wants(i, &job.site) {
+            job.request.cookies_file = Some(file.to_path_buf());
+            job.request.cookies_from_browser = None;
         }
     }
 }

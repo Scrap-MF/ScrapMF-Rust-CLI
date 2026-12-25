@@ -356,6 +356,66 @@ mod tests {
     }
 
     #[test]
+    fn native_all_omits_content_flags_and_keeps_operational_options() {
+        let mut r = req("https://www.threads.com/@person");
+        r.profile_name = Some("saved-task".into());
+        r.output = Some(std::path::PathBuf::from("/tmp/media"));
+        r.cookies_file = Some(std::path::PathBuf::from("/tmp/cookies.txt"));
+        r.cookies_from_browser = Some("firefox".into());
+        r.filename_template = Some("{post_id}.{extension}".into());
+        r.directory_template = Some(vec![
+            "{scrapmf_root}".into(),
+            "{category}".into(),
+            "{username}".into(),
+            "{subcategory}".into(),
+        ]);
+        r.rate_limit = Some(crate::config::model::RateLimit {
+            sleep: Some("3".into()),
+            sleep_request: Some("4".into()),
+            sleep_429: Some(60),
+            limit_rate: None,
+        });
+        let args: Vec<String> = Threadstractor
+            .build_args(&r)
+            .unwrap()
+            .into_iter()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        for forbidden in [
+            "--photos-only",
+            "--videos-only",
+            "--profile-pic-only",
+            "--include",
+        ] {
+            assert!(!args.iter().any(|arg| arg == forbidden), "{args:?}");
+        }
+        for expected in [
+            "--cookies",
+            "/tmp/cookies.txt",
+            "--cookies-from-browser",
+            "firefox",
+            "--dest",
+            "/tmp/media",
+            "--filename-template",
+            "--directory-template",
+            "saved-task/{category}/{username}/{subcategory}",
+            "--cooldown",
+            "3000",
+            "--rps",
+            "0.25",
+            "--batch-cooldown",
+            "60000",
+            "--stop-on-restriction",
+            "https://www.threads.com/@person",
+        ] {
+            assert!(
+                args.iter().any(|arg| arg == expected),
+                "missing {expected}: {args:?}"
+            );
+        }
+    }
+
+    #[test]
     fn build_args_no_profile_fallback_is_username_from_url_not_default() {
         let mut r = req("https://www.threads.com/@deriveduser");
         // no profile_name set → fallback to URL account

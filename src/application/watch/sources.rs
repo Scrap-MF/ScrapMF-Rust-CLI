@@ -89,7 +89,8 @@ fn plan_task(
     layout: AccountLayout,
 ) -> Result<tasks::PreparedTask> {
     let mut plan = tasks::prepare_with_layout(task, cfg, layout);
-    for (req, ..) in &mut plan.jobs {
+    for job in &mut plan.jobs {
+        let req = &mut job.request;
         req.require_http_guard = true;
         ensure!(
             !req.cookies_from_browser

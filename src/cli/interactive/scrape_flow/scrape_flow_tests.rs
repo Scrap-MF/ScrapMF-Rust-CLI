@@ -357,28 +357,28 @@ mod quick_flatten_tests {
     #[test]
     fn cookie_override_only_touches_jobs_of_the_chosen_site() {
         let file = std::path::Path::new("/tmp/tiktok-profile.txt");
-        let mut jobs: Vec<(crate::application::ScrapeRequest, String, String, String)> = vec![
-            (
+        let mut jobs = vec![
+            crate::application::planner::ScrapeJob::new(
                 req_with(Some("/site/tiktok.txt"), None),
-                "tiktok".to_string(),
-                "tiktok:user".to_string(),
-                "videos".to_string(),
+                "tiktok",
+                "someone",
+                "videos",
             ),
-            (
+            crate::application::planner::ScrapeJob::new(
                 req_with(Some("/site/instagram.txt"), None),
-                "instagram".to_string(),
-                "instagram:user".to_string(),
-                "posts".to_string(),
+                "instagram",
+                "someone",
+                "posts",
             ),
         ];
         super::apply_cookie_file_to_site(&mut jobs, file, &["tiktok".to_string()]);
         assert_eq!(
-            jobs[0].0.cookies_file.as_deref(),
+            jobs[0].request.cookies_file.as_deref(),
             Some(file),
             "the chosen site must adopt the profile"
         );
         assert_eq!(
-            jobs[1].0.cookies_file.as_deref(),
+            jobs[1].request.cookies_file.as_deref(),
             Some(std::path::Path::new("/site/instagram.txt")),
             "another site must keep its own cookies"
         );
@@ -388,19 +388,19 @@ mod quick_flatten_tests {
     /// backend receives both and the browser session silently wins.
     #[test]
     fn cookie_override_clears_browser_cookies() {
-        let mut jobs: Vec<(crate::application::ScrapeRequest, String, String, String)> = vec![(
+        let mut jobs = vec![crate::application::planner::ScrapeJob::new(
             req_with(None, Some("brave")),
-            "tiktok".to_string(),
-            "tiktok:user".to_string(),
-            "videos".to_string(),
+            "tiktok",
+            "someone",
+            "videos",
         )];
         super::apply_cookie_file_to_site(
             &mut jobs,
             std::path::Path::new("/tmp/p.txt"),
             &["tiktok".to_string()],
         );
-        assert_eq!(jobs[0].0.cookies_from_browser, None);
-        assert!(jobs[0].0.cookies_file.is_some());
+        assert_eq!(jobs[0].request.cookies_from_browser, None);
+        assert!(jobs[0].request.cookies_file.is_some());
     }
 
     /// An unknown site key must not be treated as "matches everything": that is
@@ -457,11 +457,11 @@ mod back_chain_tests {
     use crate::config::Config;
 
     fn job(site: &str) -> super::ScrapeJob {
-        (
+        crate::application::planner::ScrapeJob::new(
             ScrapeRequest::default(),
-            site.to_string(),
-            format!("{site}:someone"),
-            "posts".to_string(),
+            site,
+            "someone",
+            "posts",
         )
     }
 
@@ -503,9 +503,9 @@ mod back_chain_tests {
         assert_eq!(
             rebuilt
                 .iter()
-                .map(|(_, s, ..)| s.clone())
+                .map(|job| job.site.clone())
                 .collect::<Vec<_>>(),
-            jobs.iter().map(|(_, s, ..)| s.clone()).collect::<Vec<_>>(),
+            jobs.iter().map(|job| job.site.clone()).collect::<Vec<_>>(),
             "rebuilding after a step back must yield the same batch"
         );
     }

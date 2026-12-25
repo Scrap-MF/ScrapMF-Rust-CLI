@@ -191,10 +191,10 @@ After that deadline, the pause still requires explicit review and resume.
 passes the flag on every invocation. Older installations are refused rather
 than silently retrying 429/403 inside the plugin; no alternate backend is
 tried automatically.
-Threads 1.5.0 can populate a missing template cache with a signed-in session
+Threads 1.6.0 can populate a missing template cache with a signed-in session
 and Playwright Chromium. Discovery serializes requests, stops on restrictions
 and leaves the media query to the API client. DOM fallback stays disabled.
-TikTok 1.7.0 runs posts and downloads sequentially in this mode.
+TikTok 1.7.2 runs posts and downloads sequentially in this mode.
 For `gallery-dl`, ScrapMF ignores gallery-dl's implicit user configuration;
 use ScrapMF site settings for explicitly selected sessions and extractor options.
 The managed Python environment and recognized external Python entry points
@@ -416,6 +416,13 @@ it and does not refresh it — re-export when the session expires.
 ---
 
 ## What happens after a download
+
+Interactive batches and Watch previews group jobs as a tree: saved task or
+profile → site → account → content, with direct links shown by their own
+label. A complete **All** selection for Threads or TikTok runs once in the
+plugin's native mode without content-selection flags, so files follow the
+plugin's own layout rather than separate photos, videos and profile folders.
+Partial selections keep those content-specific folders.
 
 At the end of every run you get a short report:
 

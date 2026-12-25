@@ -70,6 +70,13 @@ fn apply_managed_path(cmd: &mut std::process::Command) {
 
 pub struct Executor;
 
+/// Which pipe a streamed line came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LineStream {
+    Stdout,
+    Stderr,
+}
+
 impl Executor {
     /// Find binary in $PATH via `which` crate — cached to avoid repeated
     /// `stat` per `PATH` entry for every sub-URL (5+ calls per job).
@@ -133,6 +140,29 @@ impl Executor {
             limits,
             &mut |line| println!("{line}"),
             &mut |line| eprintln!("{line}"),
+        )
+    }
+
+    /// Checked streaming run that reports both pipes through one callback.
+    ///
+    /// Used by interactive flows that render subprocess output in their own
+    /// view instead of letting it write directly to the terminal.
+    pub fn run_checked_streaming(
+        binary: &str,
+        args: &[OsString],
+        limits: super::ProcessLimits,
+        on_line: &mut dyn FnMut(LineStream, &str),
+    ) -> Result<std::process::ExitStatus, ScrapmfError> {
+        let abort = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let _signals = super::cancellation::CancellationSignals::register(abort.clone())?;
+        let on_line = std::cell::RefCell::new(on_line);
+        Self::run_streaming_with_limits(
+            binary,
+            args,
+            &abort,
+            limits,
+            &mut |line| on_line.borrow_mut()(LineStream::Stdout, line),
+            &mut |line| on_line.borrow_mut()(LineStream::Stderr, line),
         )
     }
 
@@ -546,6 +576,33 @@ mod tests {
         assert!(status.success());
         assert_eq!(stdout_lines, vec!["file1.jpg", "file2.jpg"]);
         assert_eq!(stderr_lines, vec!["warn-abc", "warn-def"]);
+    }
+
+    #[test]
+    fn run_checked_streaming_tags_both_pipes() {
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let bin = write_script(
+            &dir,
+            "fake_tagged",
+            "#!/bin/sh\necho collect >&1\necho warn >&2\n",
+        );
+        let mut lines = Vec::new();
+        let status = Executor::run_checked_streaming(
+            bin.to_str().unwrap(),
+            &[],
+            crate::process::ProcessLimits::streaming(),
+            &mut |stream, line| {
+                let tag = match stream {
+                    super::LineStream::Stdout => "out",
+                    super::LineStream::Stderr => "err",
+                };
+                lines.push(format!("{tag}:{line}"));
+            },
+        )
+        .expect("ok status");
+        assert!(status.success());
+        lines.sort();
+        assert_eq!(lines, vec!["err:warn", "out:collect"]);
     }
 
     #[test]

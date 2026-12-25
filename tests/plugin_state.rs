@@ -38,8 +38,8 @@ fn venv_directories_without_entrypoints_or_markers_are_not_enabled() {
 fn complete_prior_plugin_installations_remain_enabled() {
     let root = tempfile::tempdir().expect("tempdir");
     for (plugin, executable, version) in [
-        ("threads", "threadstractormf", "1.4.0"),
-        ("tiktok", "tikstractormf", "1.6.0"),
+        ("threads", "threadstractormf", "1.5.0"),
+        ("tiktok", "tikstractormf", "1.7.0"),
     ] {
         let plugin_dir = root.path().join(format!("data/scrapmf/plugins/{plugin}"));
         let bin = plugin_dir.join("venv/bin").join(executable);
@@ -51,6 +51,6 @@ fn complete_prior_plugin_installations_remain_enabled() {
     let output = list_plugins(root.path());
     assert!(output.status.success());
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.contains("threads:   Enabled(\"1.4.0\")"), "{stdout}");
-    assert!(stdout.contains("tiktok:    Enabled(\"1.6.0\")"), "{stdout}");
+    assert!(stdout.contains("threads:   Enabled(\"1.5.0\")"), "{stdout}");
+    assert!(stdout.contains("tiktok:    Enabled(\"1.7.0\")"), "{stdout}");
 }

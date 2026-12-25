@@ -311,6 +311,18 @@ fn validate_extra_args_allows_valid() {
         "--http-timeout must be allowed"
     );
     assert!(validate_extra_args(&["--force-ipv4".to_string()]).is_ok());
+    for flag in [
+        "--photos-only",
+        "--videos-only",
+        "--only-stories",
+        "--stories-only",
+        "--profile-pic-only",
+    ] {
+        assert!(
+            validate_extra_args(&[flag.to_string()]).is_ok(),
+            "{flag} must be allowed as a content-selection flag"
+        );
+    }
     assert!(validate_extra_args(&[]).is_ok());
 }
 

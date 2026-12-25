@@ -1636,6 +1636,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "trycmd",
+ "unicode-width 0.2.0",
  "url",
  "which",
  "windows-dpapi",

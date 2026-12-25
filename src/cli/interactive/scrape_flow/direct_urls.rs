@@ -90,7 +90,8 @@ pub(super) fn prompt_scrape_direct_urls() {
 /// Resolve defaults only after the override prompt. Unmatched URLs must
 /// not receive the global browser session automatically.
 fn resolve_defaults(jobs: &mut [ScrapeJob], cfg: &config::Config) -> anyhow::Result<()> {
-    for (req, ..) in jobs {
+    for job in jobs {
+        let req = &mut job.request;
         let Some(site) = req.preset.as_ref().and_then(|key| cfg.sites.get(key)) else {
             continue;
         };
@@ -140,40 +141,35 @@ pub(super) fn direct_url_jobs(urls: &[String], cfg: &config::Config) -> Vec<Scra
 
                 ..Default::default()
             };
-            jobs.push((
-                req,
-                site_key.clone(),
-                format!("{site_key}:{label}"),
-                "direct link".to_string(),
-            ));
+            let mut job = ScrapeJob::new(req, site_key.clone(), "", "direct link");
+            job.label = Some(label.clone());
+            jobs.push(job);
         } else {
             println!(
                 "{}",
                 crate::i18n::tf("no_site_match_using_general", &[("url", url)])
             );
-            jobs.push((
-                ScrapeRequest {
-                    url: url.clone(),
-                    output: Some(crate::config::expand_output_dir(&cfg.general.output_dir)),
-                    preset: None,
-                    extra_args: vec![],
-                    cookies_from_browser: None,
-                    cookies_file: None,
-                    archive: None,
-                    rate_limit: None,
-                    extractor_options: Default::default(),
-                    filename_template: None,
-                    directory_template: None,
-                    extra_urls: Vec::new(),
-                    profile_name: None,
-                    extra_extractor_opts: Vec::new(),
+            let req = ScrapeRequest {
+                url: url.clone(),
+                output: Some(crate::config::expand_output_dir(&cfg.general.output_dir)),
+                preset: None,
+                extra_args: vec![],
+                cookies_from_browser: None,
+                cookies_file: None,
+                archive: None,
+                rate_limit: None,
+                extractor_options: Default::default(),
+                filename_template: None,
+                directory_template: None,
+                extra_urls: Vec::new(),
+                profile_name: None,
+                extra_extractor_opts: Vec::new(),
 
-                    ..Default::default()
-                },
-                "general".to_string(),
-                format!("general:{label}"),
-                "direct link".to_string(),
-            ));
+                ..Default::default()
+            };
+            let mut job = ScrapeJob::new(req, "general", "", "direct link");
+            job.label = Some(label.clone());
+            jobs.push(job);
         }
     }
     jobs
@@ -199,16 +195,20 @@ mod tests {
         ];
         let mut jobs = direct_url_jobs(&urls, &cfg);
         assert!(resolve_defaults(&mut jobs, &cfg).is_ok());
-        assert_eq!(jobs[0].0.cookies_from_browser.as_deref(), Some("firefox"));
+        assert_eq!(
+            jobs[0].request.cookies_from_browser.as_deref(),
+            Some("firefox")
+        );
         assert!(
             jobs[1..]
                 .iter()
-                .all(|(req, ..)| req.cookies_from_browser.is_none() && req.cookies_file.is_none())
+                .all(|job| job.request.cookies_from_browser.is_none()
+                    && job.request.cookies_file.is_none())
         );
         site.cookie_profile = Some("missing-synthetic-8aff043a".into());
         cfg.sites.insert("instagram".into(), site);
         let mut jobs = direct_url_jobs(&urls, &cfg);
         assert!(resolve_defaults(&mut jobs, &cfg).is_err());
-        assert!(jobs[0].0.cookies_from_browser.is_none());
+        assert!(jobs[0].request.cookies_from_browser.is_none());
     }
 }
